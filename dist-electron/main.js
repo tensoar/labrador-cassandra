@@ -56,8 +56,10 @@ function getTypeName(code) {
 function computeConfigSignature(config) {
   var _a;
   return JSON.stringify({
-    hosts: config.hosts.trim(),
-    port: Number(config.port) || 9042,
+    nodes: (config.nodes || []).map((n) => ({
+      host: n.host.trim(),
+      port: Number(n.port)
+    })),
     datacenter: config.datacenter.trim(),
     username: ((_a = config.username) == null ? void 0 : _a.trim()) || "",
     password: config.password || "",
@@ -129,17 +131,19 @@ function splitCqlStatements(raw) {
   return statements;
 }
 function buildClientOptions(config) {
-  const contactPoints = config.hosts.split(",").map((h) => h.trim()).filter(Boolean);
+  const contactPoints = (config.nodes || []).map((n) => {
+    const host = n.host.trim();
+    const port = Number(n.port);
+    if (!host || !Number.isFinite(port)) return "";
+    return `${host}:${port}`;
+  }).filter(Boolean);
   if (contactPoints.length === 0) {
-    throw new Error("At least one host / contact point is required");
+    throw new Error("At least one valid cluster node (host:port) is required");
   }
   const timeoutMs = config.connectTimeout ?? 8e3;
   const options = {
     contactPoints,
     localDataCenter: config.datacenter.trim() || "datacenter1",
-    protocolOptions: {
-      port: Number(config.port) || 9042
-    },
     socketOptions: {
       connectTimeout: timeoutMs,
       readTimeout: Math.max(timeoutMs * 2, 15e3),
@@ -443,6 +447,155 @@ class CassandraManager {
       message: `${statements.length} statement(s) executed successfully`
     };
   }
+  // --- Schema & Database Management ---
+  static async listKeyspaceDetails(connectionId) {
+    const session = this.requireSession(connectionId);
+    const { client } = session;
+    const ksRes = await client.execute(
+      "SELECT keyspace_name, durable_writes, replication FROM system_schema.keyspaces"
+    );
+    const tblRes = await client.execute(
+      "SELECT keyspace_name FROM system_schema.tables"
+    );
+    const tableCounts = /* @__PURE__ */ new Map();
+    for (const row of tblRes.rows) {
+      const ksName = String(row.get("keyspace_name"));
+      tableCounts.set(ksName, (tableCounts.get(ksName) ?? 0) + 1);
+    }
+    const details = ksRes.rows.map((row) => {
+      const name = String(row.get("keyspace_name"));
+      const durableWrites = Boolean(row.get("durable_writes"));
+      const rawRep = row.get("replication");
+      const replication = {};
+      if (rawRep && typeof rawRep === "object") {
+        for (const [k, v] of Object.entries(rawRep)) {
+          replication[k] = String(v);
+        }
+      }
+      const repEntries = Object.entries(replication).map(([k, v]) => `'${k}': ${/^\d+$/.test(v) ? v : `'${v}'`}`).join(", ");
+      const ddl = `CREATE KEYSPACE "${name}"
+  WITH replication = {${repEntries}}
+  AND durable_writes = ${durableWrites};`;
+      return {
+        name,
+        durableWrites,
+        replication,
+        tableCount: tableCounts.get(name) ?? 0,
+        isSystem: SYSTEM_KEYSPACES.has(name),
+        ddl
+      };
+    });
+    return details.sort((a, b) => {
+      if (a.isSystem !== b.isSystem) return a.isSystem ? 1 : -1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+  static async getTableDetail(connectionId, keyspace, table) {
+    var _a;
+    const session = this.requireSession(connectionId);
+    const { client } = session;
+    const tableMeta = await client.metadata.getTable(keyspace, table);
+    const pkNames = ((tableMeta == null ? void 0 : tableMeta.partitionKeys) || []).map((c) => c.name);
+    const ckNames = ((tableMeta == null ? void 0 : tableMeta.clusteringKeys) || []).map((c) => c.name);
+    const pkSet = new Set(pkNames);
+    const ckSet = new Set(ckNames);
+    const columns = ((tableMeta == null ? void 0 : tableMeta.columns) || []).map((col) => ({
+      name: col.name,
+      typeCode: col.type.code,
+      typeName: getTypeName(col.type.code),
+      isPartitionKey: pkSet.has(col.name),
+      isClusteringKey: ckSet.has(col.name)
+    }));
+    const colLines = columns.map((c) => `  "${c.name}" ${c.typeName}`);
+    const pkPart = pkNames.length > 1 ? `(${pkNames.map((n) => `"${n}"`).join(", ")})` : pkNames.map((n) => `"${n}"`).join(", ");
+    const fullPk = [pkPart, ...ckNames.map((n) => `"${n}"`)].filter(Boolean).join(", ");
+    if (fullPk) {
+      colLines.push(`  PRIMARY KEY (${fullPk})`);
+    }
+    const withClauses = [];
+    if (ckNames.length > 0 && ((_a = tableMeta == null ? void 0 : tableMeta.clusteringOrder) == null ? void 0 : _a.length)) {
+      const orders = ckNames.map((n, i) => `"${n}" ${String(tableMeta.clusteringOrder[i] || "ASC").toUpperCase()}`).join(", ");
+      withClauses.push(`CLUSTERING ORDER BY (${orders})`);
+    }
+    try {
+      const optRes = await client.execute(
+        "SELECT comment, default_time_to_live, gc_grace_seconds FROM system_schema.tables WHERE keyspace_name = ? AND table_name = ?",
+        [keyspace, table],
+        { prepare: true }
+      );
+      const optRow = optRes.first();
+      if (optRow) {
+        const comment = optRow.get("comment");
+        const defaultTtl = optRow.get("default_time_to_live");
+        const gcGrace = optRow.get("gc_grace_seconds");
+        if (comment) {
+          withClauses.push(`comment = '${String(comment).replace(/'/g, "''")}'`);
+        }
+        if (typeof defaultTtl === "number" && defaultTtl > 0) {
+          withClauses.push(`default_time_to_live = ${defaultTtl}`);
+        }
+        if (typeof gcGrace === "number") {
+          withClauses.push(`gc_grace_seconds = ${gcGrace}`);
+        }
+      }
+    } catch {
+    }
+    let ddl = `CREATE TABLE "${keyspace}"."${table}" (
+${colLines.join(",\n")}
+)`;
+    if (withClauses.length > 0) {
+      ddl += `
+  WITH ${withClauses.join("\n   AND ")}`;
+    }
+    ddl += ";";
+    return {
+      keyspace,
+      name: table,
+      columns,
+      partitionKeys: pkNames,
+      clusteringKeys: ckNames,
+      ddl
+    };
+  }
+  static async createKeyspace(connectionId, input) {
+    const safeName = input.name.trim().replace(/"/g, "");
+    if (!safeName || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(safeName)) {
+      throw new Error("Invalid keyspace name (use letters, digits, underscores)");
+    }
+    const rf = Math.max(1, Math.round(Number(input.replicationFactor) || 1));
+    const repMap = input.replicationClass === "NetworkTopologyStrategy" ? `'class': 'NetworkTopologyStrategy', '${(input.datacenter || "datacenter1").trim()}': ${rf}` : `'class': 'SimpleStrategy', 'replication_factor': ${rf}`;
+    const cql = `CREATE KEYSPACE "${safeName}" WITH replication = {${repMap}} AND durable_writes = ${Boolean(
+      input.durableWrites
+    )};`;
+    const res = await this.executeCql(connectionId, cql);
+    this.invalidateSchemaCache(connectionId);
+    return res;
+  }
+  static async dropKeyspace(connectionId, keyspace) {
+    if (SYSTEM_KEYSPACES.has(keyspace)) {
+      throw new Error(`Cannot drop system keyspace "${keyspace}"`);
+    }
+    const res = await this.executeCql(
+      connectionId,
+      `DROP KEYSPACE IF EXISTS "${keyspace.replace(/"/g, "")}";`
+    );
+    this.invalidateSchemaCache(connectionId);
+    return res;
+  }
+  static async truncateTable(connectionId, keyspace, table) {
+    return this.executeCql(
+      connectionId,
+      `TRUNCATE TABLE "${keyspace.replace(/"/g, "")}"."${table.replace(/"/g, "")}";`
+    );
+  }
+  static async dropTable(connectionId, keyspace, table) {
+    const res = await this.executeCql(
+      connectionId,
+      `DROP TABLE IF EXISTS "${keyspace.replace(/"/g, "")}"."${table.replace(/"/g, "")}";`
+    );
+    this.invalidateSchemaCache(connectionId);
+    return res;
+  }
 }
 __publicField(CassandraManager, "sessions", /* @__PURE__ */ new Map());
 __publicField(CassandraManager, "inflightConnects", /* @__PURE__ */ new Map());
@@ -458,14 +611,6 @@ const ConnectionSchema = new typeorm.EntitySchema({
       type: String,
       length: 255,
       nullable: false
-    },
-    hosts: {
-      type: "text",
-      nullable: false
-    },
-    port: {
-      type: "integer",
-      default: 9042
     },
     datacenter: {
       type: String,
@@ -512,9 +657,57 @@ const ConnectionSchema = new typeorm.EntitySchema({
       nullable: false
     }
   },
+  relations: {
+    nodes: {
+      type: "one-to-many",
+      target: "ConnectionNode",
+      inverseSide: "connection",
+      cascade: ["insert", "update", "remove"]
+    }
+  },
   indices: [
     { name: "idx_connections_updated_at", columns: ["updatedAt"] },
     { name: "idx_connections_favorite", columns: ["isFavorite"] }
+  ]
+});
+const ConnectionNodeSchema = new typeorm.EntitySchema({
+  name: "ConnectionNode",
+  tableName: "connection_nodes",
+  columns: {
+    id: {
+      type: String,
+      primary: true
+    },
+    connectionId: {
+      type: String,
+      length: 64,
+      nullable: false
+    },
+    host: {
+      type: String,
+      length: 255,
+      nullable: false
+    },
+    port: {
+      type: "integer",
+      nullable: false
+    },
+    sortOrder: {
+      type: "integer",
+      default: 0
+    }
+  },
+  relations: {
+    connection: {
+      type: "many-to-one",
+      target: "Connection",
+      inverseSide: "nodes",
+      joinColumn: { name: "connectionId", referencedColumnName: "id" },
+      onDelete: "CASCADE"
+    }
+  },
+  indices: [
+    { name: "idx_connection_nodes_conn_id", columns: ["connectionId"] }
   ]
 });
 const AppSettingSchema = new typeorm.EntitySchema({
@@ -587,6 +780,7 @@ const QueryHistorySchema = new typeorm.EntitySchema({
 });
 const ALL_ENTITY_SCHEMAS = [
   ConnectionSchema,
+  ConnectionNodeSchema,
   AppSettingSchema,
   QueryHistorySchema
 ];
@@ -606,12 +800,15 @@ function resolveDatabasePath() {
   }
   return path.join(dir, "labrador.sqlite");
 }
-function toConnectionConfig(record) {
+function toConnectionConfig(record, nodeRecords = []) {
+  const ordered = [...nodeRecords].sort((a, b) => a.sortOrder - b.sortOrder);
   return {
     id: record.id,
     name: record.name,
-    hosts: record.hosts,
-    port: Number(record.port) || 9042,
+    nodes: ordered.map((n) => ({
+      host: n.host,
+      port: Number(n.port)
+    })),
     datacenter: record.datacenter,
     username: record.username || void 0,
     password: record.password || void 0,
@@ -691,38 +888,61 @@ class DatabaseService {
   static async listConnections() {
     const repo = await this.connRepo();
     const rows = await repo.find({
+      relations: ["nodes"],
       order: { isFavorite: "DESC", lastConnectedAt: "DESC", updatedAt: "DESC" }
     });
-    return rows.map(toConnectionConfig);
+    return rows.map((row) => toConnectionConfig(row, row.nodes || []));
   }
   static async getConnection(id) {
     const repo = await this.connRepo();
-    const row = await repo.findOneBy({ id });
-    return row ? toConnectionConfig(row) : null;
+    const row = await repo.findOne({
+      where: { id },
+      relations: ["nodes"]
+    });
+    return row ? toConnectionConfig(row, row.nodes || []) : null;
   }
   static async saveConnection(input, id) {
-    var _a;
-    const repo = await this.connRepo();
+    const ds = await this.init();
     const now = Date.now();
-    const existing = id ? await repo.findOneBy({ id }) : null;
-    const record = {
-      id: (existing == null ? void 0 : existing.id) || id || crypto.randomUUID(),
-      name: input.name.trim(),
-      hosts: input.hosts.trim(),
-      port: Number(input.port) || 9042,
-      datacenter: input.datacenter.trim() || "datacenter1",
-      username: ((_a = input.username) == null ? void 0 : _a.trim()) || null,
-      password: input.password ?? null,
-      ssl: Boolean(input.ssl),
-      connectTimeout: Number(input.connectTimeout) || 8e3,
-      colorTag: input.colorTag || null,
-      isFavorite: Boolean(input.isFavorite ?? (existing == null ? void 0 : existing.isFavorite) ?? false),
-      lastConnectedAt: (existing == null ? void 0 : existing.lastConnectedAt) ?? null,
-      createdAt: (existing == null ? void 0 : existing.createdAt) ?? now,
-      updatedAt: now
-    };
-    const saved = await repo.save(record);
-    return toConnectionConfig(saved);
+    const sanitizedNodes = (input.nodes || []).map((n) => ({
+      host: n.host.trim(),
+      port: Math.min(65535, Math.max(1, Number(n.port)))
+    })).filter((n) => n.host.length > 0 && Number.isFinite(n.port));
+    if (sanitizedNodes.length === 0) {
+      throw new Error("At least one valid cluster node (host and port) is required");
+    }
+    return ds.transaction(async (manager) => {
+      var _a;
+      const connRepo = manager.getRepository(ConnectionSchema);
+      const nodeRepo = manager.getRepository(ConnectionNodeSchema);
+      const existing = id ? await connRepo.findOneBy({ id }) : null;
+      const connId = (existing == null ? void 0 : existing.id) || id || crypto.randomUUID();
+      const record = {
+        id: connId,
+        name: input.name.trim(),
+        datacenter: input.datacenter.trim() || "datacenter1",
+        username: ((_a = input.username) == null ? void 0 : _a.trim()) || null,
+        password: input.password ?? null,
+        ssl: Boolean(input.ssl),
+        connectTimeout: Number(input.connectTimeout) || 8e3,
+        colorTag: input.colorTag || null,
+        isFavorite: Boolean(input.isFavorite ?? (existing == null ? void 0 : existing.isFavorite) ?? false),
+        lastConnectedAt: (existing == null ? void 0 : existing.lastConnectedAt) ?? null,
+        createdAt: (existing == null ? void 0 : existing.createdAt) ?? now,
+        updatedAt: now
+      };
+      const saved = await connRepo.save(record);
+      await nodeRepo.delete({ connectionId: connId });
+      const nodeRecords = sanitizedNodes.map((n, idx) => ({
+        id: crypto.randomUUID(),
+        connectionId: connId,
+        host: n.host,
+        port: n.port,
+        sortOrder: idx
+      }));
+      await nodeRepo.insert(nodeRecords);
+      return toConnectionConfig(saved, nodeRecords);
+    });
   }
   static async markConnectionActive(id) {
     const repo = await this.connRepo();
@@ -837,6 +1057,30 @@ function registerIpcHandlers(getMainWindow) {
     "cassandra:execute",
     (_e, id, cql) => CassandraManager.executeCql(id, cql)
   );
+  electron.ipcMain.handle(
+    "cassandra:keyspace-details",
+    (_e, id) => CassandraManager.listKeyspaceDetails(id)
+  );
+  electron.ipcMain.handle(
+    "cassandra:table-detail",
+    (_e, id, keyspace, table) => CassandraManager.getTableDetail(id, keyspace, table)
+  );
+  electron.ipcMain.handle(
+    "cassandra:create-keyspace",
+    (_e, id, input) => CassandraManager.createKeyspace(id, input)
+  );
+  electron.ipcMain.handle(
+    "cassandra:drop-keyspace",
+    (_e, id, keyspace) => CassandraManager.dropKeyspace(id, keyspace)
+  );
+  electron.ipcMain.handle(
+    "cassandra:truncate-table",
+    (_e, id, keyspace, table) => CassandraManager.truncateTable(id, keyspace, table)
+  );
+  electron.ipcMain.handle(
+    "cassandra:drop-table",
+    (_e, id, keyspace, table) => CassandraManager.dropTable(id, keyspace, table)
+  );
   electron.ipcMain.handle("settings:get", () => DatabaseService.getSettings());
   electron.ipcMain.handle(
     "settings:save",
@@ -869,6 +1113,66 @@ function registerIpcHandlers(getMainWindow) {
         saved: false,
         error: err instanceof Error ? err.message : String(err)
       };
+    }
+  });
+  const resolveCqlTabsDir = (customDir) => {
+    const cleaned = customDir == null ? void 0 : customDir.trim();
+    return cleaned ? cleaned : path.join(electron.app.getPath("userData"), "cql-tabs");
+  };
+  const getCqlTabsFilePath = (connectionId, customDir) => {
+    const safeId = connectionId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    return path.join(resolveCqlTabsDir(customDir), `${safeId}.json`);
+  };
+  electron.ipcMain.handle("dialog:pick-directory", async (_e, defaultPath) => {
+    const win = getMainWindow() ?? electron.BrowserWindow.getFocusedWindow();
+    const options = {
+      defaultPath: defaultPath || electron.app.getPath("userData"),
+      properties: ["openDirectory", "createDirectory"]
+    };
+    const result = win ? await electron.dialog.showOpenDialog(win, options) : await electron.dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0];
+  });
+  electron.ipcMain.handle("cql-tabs:default-dir", () => resolveCqlTabsDir());
+  electron.ipcMain.handle(
+    "cql-tabs:save",
+    (_e, connectionId, tabs, activeTabId, dir) => {
+      try {
+        const targetDir = resolveCqlTabsDir(dir);
+        fs.mkdirSync(targetDir, { recursive: true });
+        const filePath = getCqlTabsFilePath(connectionId, dir);
+        const payload = {
+          version: 1,
+          connectionId,
+          activeTabId,
+          updatedAt: Date.now(),
+          tabs: tabs.map((t) => ({ id: t.id, title: t.title, cql: t.cql }))
+        };
+        fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf-8");
+        return { saved: true, filePath };
+      } catch (err) {
+        return {
+          saved: false,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+  );
+  electron.ipcMain.handle("cql-tabs:load", (_e, connectionId, dir) => {
+    try {
+      const filePath = getCqlTabsFilePath(connectionId, dir);
+      if (!fs.existsSync(filePath)) return null;
+      const raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+      if (!Array.isArray(raw.tabs) || raw.tabs.length === 0) return null;
+      const tabs = raw.tabs.filter((t) => t && typeof t.cql === "string").map((t, i) => ({
+        id: typeof t.id === "string" && t.id ? t.id : `qtab-loaded-${i}`,
+        title: typeof t.title === "string" && t.title.trim() ? t.title : `Query ${i + 1}`,
+        cql: t.cql
+      }));
+      if (tabs.length === 0) return null;
+      return { tabs, activeTabId: raw.activeTabId };
+    } catch {
+      return null;
     }
   });
 }

@@ -6,6 +6,9 @@ import type {
   ConnectionConfig,
   ConnectionInput,
   ConnectionTestResult,
+  CreateKeyspaceInput,
+  KeyspaceDetail,
+  TableDetail,
   KeyspaceInfo,
   QueryResult,
   TableInfo,
@@ -69,8 +72,10 @@ function getTypeName(code: number): string {
 
 function computeConfigSignature(config: ConnectionInput): string {
   return JSON.stringify({
-    hosts: config.hosts.trim(),
-    port: Number(config.port) || 9042,
+    nodes: (config.nodes || []).map((n) => ({
+      host: n.host.trim(),
+      port: Number(n.port),
+    })),
     datacenter: config.datacenter.trim(),
     username: config.username?.trim() || '',
     password: config.password || '',
@@ -163,22 +168,23 @@ function splitCqlStatements(raw: string): string[] {
 }
 
 function buildClientOptions(config: ConnectionInput) {
-  const contactPoints = config.hosts
-    .split(',')
-    .map((h) => h.trim())
+  const contactPoints = (config.nodes || [])
+    .map((n) => {
+      const host = n.host.trim();
+      const port = Number(n.port);
+      if (!host || !Number.isFinite(port)) return '';
+      return `${host}:${port}`;
+    })
     .filter(Boolean);
 
   if (contactPoints.length === 0) {
-    throw new Error('At least one host / contact point is required');
+    throw new Error('At least one valid cluster node (host:port) is required');
   }
 
   const timeoutMs = config.connectTimeout ?? 8000;
   const options: ConstructorParameters<typeof Client>[0] = {
     contactPoints,
     localDataCenter: config.datacenter.trim() || 'datacenter1',
-    protocolOptions: {
-      port: Number(config.port) || 9042,
-    },
     socketOptions: {
       connectTimeout: timeoutMs,
       readTimeout: Math.max(timeoutMs * 2, 15000),
@@ -555,4 +561,193 @@ export class CassandraManager {
       message: `${statements.length} statement(s) executed successfully`,
     };
   }
+
+  // --- Schema & Database Management ---
+
+  static async listKeyspaceDetails(connectionId: string): Promise<KeyspaceDetail[]> {
+    const session = this.requireSession(connectionId);
+    const { client } = session;
+
+    const ksRes = await client.execute(
+      'SELECT keyspace_name, durable_writes, replication FROM system_schema.keyspaces'
+    );
+    const tblRes = await client.execute(
+      'SELECT keyspace_name FROM system_schema.tables'
+    );
+    const tableCounts = new Map<string, number>();
+    for (const row of tblRes.rows) {
+      const ksName = String(row.get('keyspace_name'));
+      tableCounts.set(ksName, (tableCounts.get(ksName) ?? 0) + 1);
+    }
+
+    const details: KeyspaceDetail[] = ksRes.rows.map((row) => {
+      const name = String(row.get('keyspace_name'));
+      const durableWrites = Boolean(row.get('durable_writes'));
+      const rawRep = row.get('replication') as Record<string, string> | null;
+      const replication: Record<string, string> = {};
+      if (rawRep && typeof rawRep === 'object') {
+        for (const [k, v] of Object.entries(rawRep)) {
+          replication[k] = String(v);
+        }
+      }
+      const repEntries = Object.entries(replication)
+        .map(([k, v]) => `'${k}': ${/^\d+$/.test(v) ? v : `'${v}'`}`)
+        .join(', ');
+      const ddl = `CREATE KEYSPACE "${name}"\n  WITH replication = {${repEntries}}\n  AND durable_writes = ${durableWrites};`;
+
+      return {
+        name,
+        durableWrites,
+        replication,
+        tableCount: tableCounts.get(name) ?? 0,
+        isSystem: SYSTEM_KEYSPACES.has(name),
+        ddl,
+      };
+    });
+
+    return details.sort((a, b) => {
+      if (a.isSystem !== b.isSystem) return a.isSystem ? 1 : -1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  static async getTableDetail(
+    connectionId: string,
+    keyspace: string,
+    table: string
+  ): Promise<TableDetail> {
+    const session = this.requireSession(connectionId);
+    const { client } = session;
+
+    const tableMeta = await client.metadata.getTable(keyspace, table);
+    const pkNames = (tableMeta?.partitionKeys || []).map((c) => c.name);
+    const ckNames = (tableMeta?.clusteringKeys || []).map((c) => c.name);
+    const pkSet = new Set(pkNames);
+    const ckSet = new Set(ckNames);
+
+    const columns: ColumnInfo[] = (tableMeta?.columns || []).map((col) => ({
+      name: col.name,
+      typeCode: col.type.code,
+      typeName: getTypeName(col.type.code),
+      isPartitionKey: pkSet.has(col.name),
+      isClusteringKey: ckSet.has(col.name),
+    }));
+
+    // Build accurate CQL DDL from metadata + system_schema.tables options
+    const colLines = columns.map((c) => `  "${c.name}" ${c.typeName}`);
+    const pkPart =
+      pkNames.length > 1
+        ? `(${pkNames.map((n) => `"${n}"`).join(', ')})`
+        : pkNames.map((n) => `"${n}"`).join(', ');
+    const fullPk = [pkPart, ...ckNames.map((n) => `"${n}"`)].filter(Boolean).join(', ');
+    if (fullPk) {
+      colLines.push(`  PRIMARY KEY (${fullPk})`);
+    }
+
+    const withClauses: string[] = [];
+    if (ckNames.length > 0 && tableMeta?.clusteringOrder?.length) {
+      const orders = ckNames
+        .map((n, i) => `"${n}" ${String(tableMeta.clusteringOrder[i] || 'ASC').toUpperCase()}`)
+        .join(', ');
+      withClauses.push(`CLUSTERING ORDER BY (${orders})`);
+    }
+
+    try {
+      const optRes = await client.execute(
+        'SELECT comment, default_time_to_live, gc_grace_seconds FROM system_schema.tables WHERE keyspace_name = ? AND table_name = ?',
+        [keyspace, table],
+        { prepare: true }
+      );
+      const optRow = optRes.first();
+      if (optRow) {
+        const comment = optRow.get('comment');
+        const defaultTtl = optRow.get('default_time_to_live');
+        const gcGrace = optRow.get('gc_grace_seconds');
+        if (comment) {
+          withClauses.push(`comment = '${String(comment).replace(/'/g, "''")}'`);
+        }
+        if (typeof defaultTtl === 'number' && defaultTtl > 0) {
+          withClauses.push(`default_time_to_live = ${defaultTtl}`);
+        }
+        if (typeof gcGrace === 'number') {
+          withClauses.push(`gc_grace_seconds = ${gcGrace}`);
+        }
+      }
+    } catch {
+      // Optional table metadata options
+    }
+
+    let ddl = `CREATE TABLE "${keyspace}"."${table}" (\n${colLines.join(',\n')}\n)`;
+    if (withClauses.length > 0) {
+      ddl += `\n  WITH ${withClauses.join('\n   AND ')}`;
+    }
+    ddl += ';';
+
+    return {
+      keyspace,
+      name: table,
+      columns,
+      partitionKeys: pkNames,
+      clusteringKeys: ckNames,
+      ddl,
+    };
+  }
+
+  static async createKeyspace(
+    connectionId: string,
+    input: CreateKeyspaceInput
+  ): Promise<QueryResult> {
+    const safeName = input.name.trim().replace(/"/g, '');
+    if (!safeName || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(safeName)) {
+      throw new Error('Invalid keyspace name (use letters, digits, underscores)');
+    }
+    const rf = Math.max(1, Math.round(Number(input.replicationFactor) || 1));
+    const repMap =
+      input.replicationClass === 'NetworkTopologyStrategy'
+        ? `'class': 'NetworkTopologyStrategy', '${(input.datacenter || 'datacenter1').trim()}': ${rf}`
+        : `'class': 'SimpleStrategy', 'replication_factor': ${rf}`;
+    const cql = `CREATE KEYSPACE "${safeName}" WITH replication = {${repMap}} AND durable_writes = ${Boolean(
+      input.durableWrites
+    )};`;
+    const res = await this.executeCql(connectionId, cql);
+    this.invalidateSchemaCache(connectionId);
+    return res;
+  }
+
+  static async dropKeyspace(connectionId: string, keyspace: string): Promise<QueryResult> {
+    if (SYSTEM_KEYSPACES.has(keyspace)) {
+      throw new Error(`Cannot drop system keyspace "${keyspace}"`);
+    }
+    const res = await this.executeCql(
+      connectionId,
+      `DROP KEYSPACE IF EXISTS "${keyspace.replace(/"/g, '')}";`
+    );
+    this.invalidateSchemaCache(connectionId);
+    return res;
+  }
+
+  static async truncateTable(
+    connectionId: string,
+    keyspace: string,
+    table: string
+  ): Promise<QueryResult> {
+    return this.executeCql(
+      connectionId,
+      `TRUNCATE TABLE "${keyspace.replace(/"/g, '')}"."${table.replace(/"/g, '')}";`
+    );
+  }
+
+  static async dropTable(
+    connectionId: string,
+    keyspace: string,
+    table: string
+  ): Promise<QueryResult> {
+    const res = await this.executeCql(
+      connectionId,
+      `DROP TABLE IF EXISTS "${keyspace.replace(/"/g, '')}"."${table.replace(/"/g, '')}";`
+    );
+    this.invalidateSchemaCache(connectionId);
+    return res;
+  }
+
 }

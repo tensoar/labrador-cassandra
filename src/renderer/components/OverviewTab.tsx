@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
+import { formatConnectionNodes } from '../../shared/types';
 import { ConfirmModal } from './modals/ConfirmModal';
 
 export function OverviewTab() {
@@ -83,7 +84,7 @@ export function OverviewTab() {
                 </span>
               </div>
               <p className="mt-1 font-mono text-xs text-ink-secondary">
-                {conn.hosts}:{conn.port} · {conn.datacenter}
+                {formatConnectionNodes(conn.nodes)} · {conn.datacenter}
               </p>
             </div>
           </div>

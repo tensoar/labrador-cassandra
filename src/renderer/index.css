@@ -93,10 +93,29 @@ body,
   background: rgba(100, 116, 139, 0.48);
 }
 
-/* CodeMirror overrides to blend cleanly */
-.cm-editor {
+/* CodeMirror overrides: crisp monospace font everywhere inside editor */
+.cm-editor,
+.cm-editor .cm-scroller,
+.cm-editor .cm-content,
+.cm-editor .cm-line,
+.cm-editor .cm-gutters,
+.cm-editor .cm-gutterElement {
+  font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'SF Mono', Consolas, Menlo, 'Liberation Mono', ui-monospace, monospace !important;
+  font-variant-ligatures: contextual;
+  line-height: 1.6 !important;
+}
+
+.cm-theme {
   height: 100%;
-  font-family: 'JetBrains Mono', 'Fira Code', 'SF Mono', Menlo, Consolas, monospace;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.cm-editor {
+  height: 100% !important;
+  max-height: 100%;
+  min-height: 0;
   background: transparent !important;
 }
 
@@ -105,7 +124,9 @@ body,
 }
 
 .cm-scroller {
-  overflow: auto;
+  overflow: auto !important;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .cm-gutters {

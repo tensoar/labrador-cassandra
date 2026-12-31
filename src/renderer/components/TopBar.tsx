@@ -1,4 +1,5 @@
 import {
+  Database,
   Filter,
   History,
   Languages,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useAppStore, type WorkspaceTab } from '../store/useAppStore';
+import { formatConnectionNodes } from '../../shared/types';
 
 export function TopBar() {
   const { t } = useI18n();
@@ -43,6 +45,7 @@ export function TopBar() {
     { id: 'overview', label: t('nav.overview'), icon: LayoutDashboard },
     { id: 'console', label: t('nav.console'), icon: TerminalSquare },
     { id: 'filter', label: t('nav.visualQuery'), icon: Filter },
+    { id: 'schema', label: t('nav.schemaManager'), icon: Database },
   ];
 
   const handleToggleConnect = async () => {
@@ -97,7 +100,7 @@ export function TopBar() {
               {selectedConn.name}
             </span>
             <span className="hidden truncate rounded-md border border-line bg-surface-muted px-2 py-0.5 font-mono text-[11px] text-ink-secondary md:inline">
-              {selectedConn.hosts}:{selectedConn.port}
+              {formatConnectionNodes(selectedConn.nodes)}
             </span>
           </div>
         ) : (

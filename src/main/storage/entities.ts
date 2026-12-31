@@ -3,8 +3,6 @@ import { EntitySchema } from 'typeorm';
 export interface ConnectionRecord {
   id: string;
   name: string;
-  hosts: string;
-  port: number;
   datacenter: string;
   username: string | null;
   password: string | null;
@@ -15,6 +13,16 @@ export interface ConnectionRecord {
   lastConnectedAt: number | null;
   createdAt: number;
   updatedAt: number;
+  nodes?: ConnectionNodeRecord[];
+}
+
+export interface ConnectionNodeRecord {
+  id: string;
+  connectionId: string;
+  host: string;
+  port: number;
+  sortOrder: number;
+  connection?: ConnectionRecord;
 }
 
 export interface AppSettingRecord {
@@ -37,7 +45,7 @@ export interface QueryHistoryRecord {
 
 /**
  * Using EntitySchema avoids emitDecoratorMetadata issues under Vite / esbuild / Rollup
- * while providing full TypeORM repository, query builder, index, and migration support.
+ * while providing full TypeORM repository, relation, index, and transaction support.
  */
 export const ConnectionSchema = new EntitySchema<ConnectionRecord>({
   name: 'Connection',
@@ -51,14 +59,6 @@ export const ConnectionSchema = new EntitySchema<ConnectionRecord>({
       type: String,
       length: 255,
       nullable: false,
-    },
-    hosts: {
-      type: 'text',
-      nullable: false,
-    },
-    port: {
-      type: 'integer',
-      default: 9042,
     },
     datacenter: {
       type: String,
@@ -105,9 +105,58 @@ export const ConnectionSchema = new EntitySchema<ConnectionRecord>({
       nullable: false,
     },
   },
+  relations: {
+    nodes: {
+      type: 'one-to-many',
+      target: 'ConnectionNode',
+      inverseSide: 'connection',
+      cascade: ['insert', 'update', 'remove'],
+    },
+  },
   indices: [
     { name: 'idx_connections_updated_at', columns: ['updatedAt'] },
     { name: 'idx_connections_favorite', columns: ['isFavorite'] },
+  ],
+});
+
+export const ConnectionNodeSchema = new EntitySchema<ConnectionNodeRecord>({
+  name: 'ConnectionNode',
+  tableName: 'connection_nodes',
+  columns: {
+    id: {
+      type: String,
+      primary: true,
+    },
+    connectionId: {
+      type: String,
+      length: 64,
+      nullable: false,
+    },
+    host: {
+      type: String,
+      length: 255,
+      nullable: false,
+    },
+    port: {
+      type: 'integer',
+      nullable: false,
+    },
+    sortOrder: {
+      type: 'integer',
+      default: 0,
+    },
+  },
+  relations: {
+    connection: {
+      type: 'many-to-one',
+      target: 'Connection',
+      inverseSide: 'nodes',
+      joinColumn: { name: 'connectionId', referencedColumnName: 'id' },
+      onDelete: 'CASCADE',
+    },
+  },
+  indices: [
+    { name: 'idx_connection_nodes_conn_id', columns: ['connectionId'] },
   ],
 });
 
@@ -183,6 +232,7 @@ export const QueryHistorySchema = new EntitySchema<QueryHistoryRecord>({
 
 export const ALL_ENTITY_SCHEMAS = [
   ConnectionSchema,
+  ConnectionNodeSchema,
   AppSettingSchema,
   QueryHistorySchema,
 ];

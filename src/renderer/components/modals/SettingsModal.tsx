@@ -1,11 +1,14 @@
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, Languages, Moon, Palette, Sliders, Sun, X } from 'lucide-react';
+import { Check, FolderOpen, Languages, Moon, Palette, Sliders, Sun, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { BRAND_PRESETS } from '../../utils/theme';
 
 export function SettingsModal() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isZh = locale === 'zh-CN';
+  const [defaultTabsDir, setDefaultTabsDir] = useState('');
   const {
     settings,
     settingsModalOpen,
@@ -13,6 +16,24 @@ export function SettingsModal() {
     updateSettings,
     toast,
   } = useAppStore();
+
+  useEffect(() => {
+    if (!settingsModalOpen || !window.labrador) return;
+    void window.labrador.getDefaultCqlTabsDir().then((dir) => {
+      if (dir) setDefaultTabsDir(dir);
+    });
+  }, [settingsModalOpen]);
+
+  const handlePickTabsDir = async () => {
+    if (!window.labrador) return;
+    const chosen = await window.labrador.pickDirectory(
+      settings.cqlTabsDir || defaultTabsDir || undefined
+    );
+    if (chosen) {
+      await updateSettings({ cqlTabsDir: chosen });
+      toast('success', t('settings.saved'));
+    }
+  };
 
   const handleResetDefaultTeal = async () => {
     await updateSettings({
@@ -287,6 +308,48 @@ export function SettingsModal() {
                       ))}
                     </select>
                   </div>
+                </div>
+
+                {/* CQL Tabs Save Directory */}
+                <div className="mt-3 rounded-xl border border-line bg-surface-muted/40 p-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-ink-secondary">
+                    <span className="font-medium">
+                      {isZh ? 'CQL 标签页保存目录' : 'CQL Tabs Save Directory'}
+                    </span>
+                    {settings.cqlTabsDir && (
+                      <button
+                        type="button"
+                        onClick={() => void updateSettings({ cqlTabsDir: '' })}
+                        className="text-[11px] font-medium text-brand hover:underline"
+                      >
+                        {isZh ? '恢复默认' : 'Reset Default'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={settings.cqlTabsDir || defaultTabsDir}
+                      placeholder={
+                        isZh ? '默认保存在应用数据目录' : 'Default app data directory'
+                      }
+                      className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink-secondary focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handlePickTabsDir()}
+                      className="flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-brand-border hover:text-brand"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-brand" />
+                      <span>{isZh ? '选择目录' : 'Browse'}</span>
+                    </button>
+                  </div>
+                  <p className="mt-1.5 text-[10px] text-ink-muted">
+                    {isZh
+                      ? '按连接保存为 JSON 文件，下次打开该连接时自动恢复全部 CQL 标签页。'
+                      : 'Saved per connection as JSON and auto-restored on next connect.'}
+                  </p>
                 </div>
               </div>
             </div>

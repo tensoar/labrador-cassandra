@@ -1,12 +1,15 @@
 import fs from 'fs';
-import { BrowserWindow, dialog, ipcMain } from 'electron';
+import path from 'path';
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { CassandraManager } from '../cassandra/CassandraManager';
 import { DatabaseService } from '../storage/DatabaseService';
 import type {
   AppSettings,
   ConnectionInput,
+  CreateKeyspaceInput,
   ExportSaveRequest,
   QueryHistoryItem,
+  SavedQueryTab,
 } from '../../shared/types';
 
 export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): void {
@@ -42,6 +45,34 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   );
   ipcMain.handle('cassandra:execute', (_e, id: string, cql: string) =>
     CassandraManager.executeCql(id, cql)
+  );
+
+  // Schema / Database management
+  ipcMain.handle('cassandra:keyspace-details', (_e, id: string) =>
+    CassandraManager.listKeyspaceDetails(id)
+  );
+  ipcMain.handle(
+    'cassandra:table-detail',
+    (_e, id: string, keyspace: string, table: string) =>
+      CassandraManager.getTableDetail(id, keyspace, table)
+  );
+  ipcMain.handle(
+    'cassandra:create-keyspace',
+    (_e, id: string, input: CreateKeyspaceInput) =>
+      CassandraManager.createKeyspace(id, input)
+  );
+  ipcMain.handle('cassandra:drop-keyspace', (_e, id: string, keyspace: string) =>
+    CassandraManager.dropKeyspace(id, keyspace)
+  );
+  ipcMain.handle(
+    'cassandra:truncate-table',
+    (_e, id: string, keyspace: string, table: string) =>
+      CassandraManager.truncateTable(id, keyspace, table)
+  );
+  ipcMain.handle(
+    'cassandra:drop-table',
+    (_e, id: string, keyspace: string, table: string) =>
+      CassandraManager.dropTable(id, keyspace, table)
   );
 
   // Settings & History (TypeORM + SQLite)
@@ -85,6 +116,86 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
         saved: false,
         error: err instanceof Error ? err.message : String(err),
       };
+    }
+  });
+
+  // Directory picker & CQL query tabs persistence
+  const resolveCqlTabsDir = (customDir?: string): string => {
+    const cleaned = customDir?.trim();
+    return cleaned ? cleaned : path.join(app.getPath('userData'), 'cql-tabs');
+  };
+
+  const getCqlTabsFilePath = (connectionId: string, customDir?: string): string => {
+    const safeId = connectionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return path.join(resolveCqlTabsDir(customDir), `${safeId}.json`);
+  };
+
+  ipcMain.handle('dialog:pick-directory', async (_e, defaultPath?: string) => {
+    const win = getMainWindow() ?? BrowserWindow.getFocusedWindow();
+    const options: Electron.OpenDialogOptions = {
+      defaultPath: defaultPath || app.getPath('userData'),
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0];
+  });
+
+  ipcMain.handle('cql-tabs:default-dir', () => resolveCqlTabsDir());
+
+  ipcMain.handle(
+    'cql-tabs:save',
+    (
+      _e,
+      connectionId: string,
+      tabs: SavedQueryTab[],
+      activeTabId: string,
+      dir?: string
+    ) => {
+      try {
+        const targetDir = resolveCqlTabsDir(dir);
+        fs.mkdirSync(targetDir, { recursive: true });
+        const filePath = getCqlTabsFilePath(connectionId, dir);
+        const payload = {
+          version: 1,
+          connectionId,
+          activeTabId,
+          updatedAt: Date.now(),
+          tabs: tabs.map((t) => ({ id: t.id, title: t.title, cql: t.cql })),
+        };
+        fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8');
+        return { saved: true, filePath };
+      } catch (err) {
+        return {
+          saved: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
+
+  ipcMain.handle('cql-tabs:load', (_e, connectionId: string, dir?: string) => {
+    try {
+      const filePath = getCqlTabsFilePath(connectionId, dir);
+      if (!fs.existsSync(filePath)) return null;
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as {
+        tabs?: SavedQueryTab[];
+        activeTabId?: string;
+      };
+      if (!Array.isArray(raw.tabs) || raw.tabs.length === 0) return null;
+      const tabs = raw.tabs
+        .filter((t) => t && typeof t.cql === 'string')
+        .map((t, i) => ({
+          id: typeof t.id === 'string' && t.id ? t.id : `qtab-loaded-${i}`,
+          title: typeof t.title === 'string' && t.title.trim() ? t.title : `Query ${i + 1}`,
+          cql: t.cql,
+        }));
+      if (tabs.length === 0) return null;
+      return { tabs, activeTabId: raw.activeTabId };
+    } catch {
+      return null;
     }
   });
 }

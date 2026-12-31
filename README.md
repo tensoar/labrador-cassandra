@@ -1,3 +1,3 @@
-# CassandraShake
+# Labrador cassandra
 
 cassandra desktop client

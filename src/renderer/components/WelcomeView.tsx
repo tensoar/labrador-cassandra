@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
+import { formatConnectionNodes } from '../../shared/types';
 import { Logo } from './Logo';
 
 export function WelcomeView() {
@@ -114,7 +115,7 @@ export function WelcomeView() {
                         {conn.name}
                       </div>
                       <div className="truncate font-mono text-[10px] text-ink-muted">
-                        {conn.hosts}:{conn.port} · {conn.datacenter}
+                        {formatConnectionNodes(conn.nodes)} · {conn.datacenter}
                       </div>
                     </div>
                   </div>

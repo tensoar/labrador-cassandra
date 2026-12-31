@@ -2,9 +2,11 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppSettings,
   ConnectionInput,
+  CreateKeyspaceInput,
   ExportSaveRequest,
   LabradorAPI,
   QueryHistoryItem,
+  SavedQueryTab,
 } from '../shared/types';
 
 const api: LabradorAPI = {
@@ -22,6 +24,19 @@ const api: LabradorAPI = {
   executeCql: (id: string, cql: string) =>
     ipcRenderer.invoke('cassandra:execute', id, cql),
 
+  listKeyspaceDetails: (id: string) =>
+    ipcRenderer.invoke('cassandra:keyspace-details', id),
+  getTableDetail: (id: string, keyspace: string, table: string) =>
+    ipcRenderer.invoke('cassandra:table-detail', id, keyspace, table),
+  createKeyspace: (id: string, input: CreateKeyspaceInput) =>
+    ipcRenderer.invoke('cassandra:create-keyspace', id, input),
+  dropKeyspace: (id: string, keyspace: string) =>
+    ipcRenderer.invoke('cassandra:drop-keyspace', id, keyspace),
+  truncateTable: (id: string, keyspace: string, table: string) =>
+    ipcRenderer.invoke('cassandra:truncate-table', id, keyspace, table),
+  dropTable: (id: string, keyspace: string, table: string) =>
+    ipcRenderer.invoke('cassandra:drop-table', id, keyspace, table),
+
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch: Partial<AppSettings>) =>
     ipcRenderer.invoke('settings:save', patch),
@@ -32,6 +47,17 @@ const api: LabradorAPI = {
 
   saveExportFile: (req: ExportSaveRequest) =>
     ipcRenderer.invoke('file:save-export', req),
+  pickDirectory: (defaultPath?: string) =>
+    ipcRenderer.invoke('dialog:pick-directory', defaultPath),
+  getDefaultCqlTabsDir: () => ipcRenderer.invoke('cql-tabs:default-dir'),
+  saveCqlTabs: (
+    connectionId: string,
+    tabs: SavedQueryTab[],
+    activeTabId: string,
+    dir?: string
+  ) => ipcRenderer.invoke('cql-tabs:save', connectionId, tabs, activeTabId, dir),
+  loadCqlTabs: (connectionId: string, dir?: string) =>
+    ipcRenderer.invoke('cql-tabs:load', connectionId, dir),
 };
 
 contextBridge.exposeInMainWorld('labrador', api);

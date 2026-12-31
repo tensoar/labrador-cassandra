@@ -10,12 +10,22 @@ import type {
 } from '../../shared/types';
 import { applyThemeVariables } from '../utils/theme';
 
-export type WorkspaceTab = 'overview' | 'console' | 'filter';
+export type WorkspaceTab = 'overview' | 'console' | 'filter' | 'schema';
 
 export interface ToastMessage {
   id: string;
   type: 'success' | 'error' | 'info' | 'warning';
   text: string;
+}
+
+export interface QueryTab {
+  id: string;
+  title: string;
+  cql: string;
+  result: QueryResult | null;
+  error: string | null;
+  executing: boolean;
+  dirty?: boolean;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -36,10 +46,14 @@ interface AppState {
   schemaLoadingMap: Record<string, boolean>;
 
   activeTab: WorkspaceTab;
+  activeTabMap: Record<string, WorkspaceTab>;
   cqlDraftMap: Record<string, string>;
   queryResultMap: Record<string, QueryResult | null>;
   queryErrorMap: Record<string, string | null>;
   executingMap: Record<string, boolean>;
+  queryTabsMap: Record<string, QueryTab[]>;
+  activeQueryTabMap: Record<string, string>;
+  queryTabsDirtyMap: Record<string, boolean>;
 
   settings: AppSettings;
   history: QueryHistoryItem[];
@@ -74,13 +88,55 @@ interface AppState {
   refreshSchema: (id: string, forceRefresh?: boolean) => Promise<void>;
 
   setCqlDraft: (connectionId: string, cql: string) => void;
-  executeQuery: (connectionId: string, cql: string) => Promise<QueryResult | null>;
+  addQueryTab: (connectionId: string, initialCql?: string, title?: string) => string;
+  closeQueryTab: (connectionId: string, tabId: string) => void;
+  setActiveQueryTab: (connectionId: string, tabId: string) => void;
+  renameQueryTab: (connectionId: string, tabId: string, title: string) => void;
+  setQueryTabCql: (connectionId: string, tabId: string, cql: string) => void;
+  saveQueryTabs: (
+    connectionId: string
+  ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+  loadQueryTabs: (connectionId: string) => Promise<boolean>;
+  executeQuery: (
+    connectionId: string,
+    cql: string,
+    tabId?: string
+  ) => Promise<QueryResult | null>;
   clearHistory: () => Promise<void>;
 
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
 }
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+function createQueryTab(title: string, initialCql = ''): QueryTab {
+  return {
+    id: `qtab-${uid()}`,
+    title,
+    cql: initialCql,
+    result: null,
+    error: null,
+    executing: false,
+  };
+}
+
+function ensureTabs(
+  tabsMap: Record<string, QueryTab[]>,
+  activeMap: Record<string, string>,
+  connectionId: string,
+  fallbackCql = ''
+): { tabs: QueryTab[]; activeTabId: string } {
+  const existing = tabsMap[connectionId];
+  if (existing && existing.length > 0) {
+    const activeId =
+      activeMap[connectionId] && existing.some((t) => t.id === activeMap[connectionId])
+        ? activeMap[connectionId]
+        : existing[0].id;
+    return { tabs: existing, activeTabId: activeId };
+  }
+  const firstTab = createQueryTab('Query 1', fallbackCql);
+  return { tabs: [firstTab], activeTabId: firstTab.id };
+}
 
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
@@ -92,10 +148,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   schemaLoadingMap: {},
 
   activeTab: 'console',
+  activeTabMap: {},
   cqlDraftMap: {},
   queryResultMap: {},
   queryErrorMap: {},
   executingMap: {},
+  queryTabsMap: {},
+  activeQueryTabMap: {},
+  queryTabsDirtyMap: {},
 
   settings: DEFAULT_SETTINGS,
   history: [],
@@ -141,12 +201,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
   setSelectedConnection: (id) =>
-    set((s) => ({
-      selectedConnectionId: id,
-      activeTab: id && s.connectedMap[id] ? s.activeTab : 'overview',
-    })),
+    set((s) => {
+      const nextActiveTabMap = s.selectedConnectionId
+        ? { ...s.activeTabMap, [s.selectedConnectionId]: s.activeTab }
+        : { ...s.activeTabMap };
+      const savedTab = id ? nextActiveTabMap[id] : undefined;
+      const nextTab: WorkspaceTab = id
+        ? savedTab ?? (s.connectedMap[id] ? 'console' : 'overview')
+        : 'overview';
+      return {
+        selectedConnectionId: id,
+        activeTab: nextTab,
+        activeTabMap: nextActiveTabMap,
+      };
+    }),
 
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) =>
+    set((s) => ({
+      activeTab: tab,
+      activeTabMap: s.selectedConnectionId
+        ? { ...s.activeTabMap, [s.selectedConnectionId]: tab }
+        : s.activeTabMap,
+    })),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
 
   openNewConnectionModal: () =>
@@ -188,14 +264,32 @@ export const useAppStore = create<AppState>((set, get) => ({
       const nextList = s.connections.filter((c) => c.id !== id);
       const nextConnected = { ...s.connectedMap };
       const nextSchema = { ...s.schemaMap };
+      const nextActiveTabMap = { ...s.activeTabMap };
+      const nextQueryTabsMap = { ...s.queryTabsMap };
+      const nextActiveQueryTabMap = { ...s.activeQueryTabMap };
+      const nextQueryTabsDirtyMap = { ...s.queryTabsDirtyMap };
       delete nextConnected[id];
       delete nextSchema[id];
+      delete nextActiveTabMap[id];
+      delete nextQueryTabsMap[id];
+      delete nextActiveQueryTabMap[id];
+      delete nextQueryTabsDirtyMap[id];
+      const nextSelectedId =
+        s.selectedConnectionId === id ? nextList[0]?.id ?? null : s.selectedConnectionId;
+      const nextTab: WorkspaceTab =
+        s.selectedConnectionId === id
+          ? (nextSelectedId ? nextActiveTabMap[nextSelectedId] ?? (nextConnected[nextSelectedId] ? 'console' : 'overview') : 'overview')
+          : s.activeTab;
       return {
         connections: nextList,
         connectedMap: nextConnected,
         schemaMap: nextSchema,
-        selectedConnectionId:
-          s.selectedConnectionId === id ? nextList[0]?.id ?? null : s.selectedConnectionId,
+        activeTabMap: nextActiveTabMap,
+        queryTabsMap: nextQueryTabsMap,
+        activeQueryTabMap: nextActiveQueryTabMap,
+        queryTabsDirtyMap: nextQueryTabsDirtyMap,
+        selectedConnectionId: nextSelectedId,
+        activeTab: nextTab,
       };
     });
   },
@@ -210,12 +304,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         throw new Error('Electron IPC bridge is unavailable in browser preview mode');
       }
       const overview = await window.labrador.connect(id);
-      set((s) => ({
-        connectedMap: { ...s.connectedMap, [id]: overview },
-        connectingMap: { ...s.connectingMap, [id]: false },
-        activeTab: 'console',
-      }));
-      await get().refreshSchema(id);
+      set((s) => {
+        const savedTab = s.activeTabMap[id];
+        const nextTabForCluster: WorkspaceTab =
+          savedTab && savedTab !== 'overview' ? savedTab : 'console';
+        return {
+          connectedMap: { ...s.connectedMap, [id]: overview },
+          connectingMap: { ...s.connectingMap, [id]: false },
+          activeTabMap: { ...s.activeTabMap, [id]: nextTabForCluster },
+          activeTab: s.selectedConnectionId === id ? nextTabForCluster : s.activeTab,
+        };
+      });
+      await Promise.all([get().refreshSchema(id), get().loadQueryTabs(id)]);
       return overview;
     } catch (err) {
       set((s) => ({
@@ -253,14 +353,262 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setCqlDraft: (connectionId, cql) =>
-    set((s) => ({ cqlDraftMap: { ...s.cqlDraftMap, [connectionId]: cql } })),
+    set((s) => {
+      const { tabs, activeTabId } = ensureTabs(
+        s.queryTabsMap,
+        s.activeQueryTabMap,
+        connectionId,
+        s.cqlDraftMap[connectionId] ?? ''
+      );
+      const nextTabs = tabs.map((t) => (t.id === activeTabId ? { ...t, cql, dirty: true } : t));
+      return {
+        cqlDraftMap: { ...s.cqlDraftMap, [connectionId]: cql },
+        queryTabsMap: { ...s.queryTabsMap, [connectionId]: nextTabs },
+        activeQueryTabMap: { ...s.activeQueryTabMap, [connectionId]: activeTabId },
+        queryTabsDirtyMap: { ...s.queryTabsDirtyMap, [connectionId]: true },
+      };
+    }),
 
-  executeQuery: async (connectionId, cql) => {
-    const conn = get().connections.find((c) => c.id === connectionId);
-    set((s) => ({
-      executingMap: { ...s.executingMap, [connectionId]: true },
-      queryErrorMap: { ...s.queryErrorMap, [connectionId]: null },
+  addQueryTab: (connectionId, initialCql = '', title) => {
+    const s = get();
+    const { tabs } = ensureTabs(
+      s.queryTabsMap,
+      s.activeQueryTabMap,
+      connectionId,
+      s.cqlDraftMap[connectionId] ?? ''
+    );
+    const nextNum = tabs.length + 1;
+    const isZh = s.settings.locale === 'zh-CN';
+    const newTab: QueryTab = {
+      ...createQueryTab(
+        title || (isZh ? `查询 ${nextNum}` : `Query ${nextNum}`),
+        initialCql
+      ),
+      dirty: true,
+    };
+    set((state) => ({
+      queryTabsMap: {
+        ...state.queryTabsMap,
+        [connectionId]: [...tabs, newTab],
+      },
+      activeQueryTabMap: {
+        ...state.activeQueryTabMap,
+        [connectionId]: newTab.id,
+      },
+      cqlDraftMap: {
+        ...state.cqlDraftMap,
+        [connectionId]: initialCql,
+      },
+      queryTabsDirtyMap: {
+        ...state.queryTabsDirtyMap,
+        [connectionId]: true,
+      },
     }));
+    return newTab.id;
+  },
+
+  closeQueryTab: (connectionId, tabId) =>
+    set((s) => {
+      const { tabs, activeTabId } = ensureTabs(
+        s.queryTabsMap,
+        s.activeQueryTabMap,
+        connectionId,
+        s.cqlDraftMap[connectionId] ?? ''
+      );
+      if (tabs.length <= 1) return s;
+      const idx = tabs.findIndex((t) => t.id === tabId);
+      const nextTabs = tabs.filter((t) => t.id !== tabId);
+      const nextActiveId =
+        activeTabId === tabId
+          ? nextTabs[Math.min(Math.max(0, idx), nextTabs.length - 1)].id
+          : activeTabId;
+      const nextActiveTab = nextTabs.find((t) => t.id === nextActiveId);
+      return {
+        queryTabsMap: { ...s.queryTabsMap, [connectionId]: nextTabs },
+        activeQueryTabMap: { ...s.activeQueryTabMap, [connectionId]: nextActiveId },
+        cqlDraftMap: {
+          ...s.cqlDraftMap,
+          [connectionId]: nextActiveTab?.cql ?? '',
+        },
+        queryResultMap: {
+          ...s.queryResultMap,
+          [connectionId]: nextActiveTab?.result ?? null,
+        },
+        queryErrorMap: {
+          ...s.queryErrorMap,
+          [connectionId]: nextActiveTab?.error ?? null,
+        },
+        executingMap: {
+          ...s.executingMap,
+          [connectionId]: nextActiveTab?.executing ?? false,
+        },
+        queryTabsDirtyMap: {
+          ...s.queryTabsDirtyMap,
+          [connectionId]: true,
+        },
+      };
+    }),
+
+  setActiveQueryTab: (connectionId, tabId) =>
+    set((s) => {
+      const { tabs } = ensureTabs(
+        s.queryTabsMap,
+        s.activeQueryTabMap,
+        connectionId,
+        s.cqlDraftMap[connectionId] ?? ''
+      );
+      const target = tabs.find((t) => t.id === tabId);
+      if (!target) return s;
+      return {
+        activeQueryTabMap: { ...s.activeQueryTabMap, [connectionId]: tabId },
+        cqlDraftMap: { ...s.cqlDraftMap, [connectionId]: target.cql },
+        queryResultMap: { ...s.queryResultMap, [connectionId]: target.result },
+        queryErrorMap: { ...s.queryErrorMap, [connectionId]: target.error },
+        executingMap: { ...s.executingMap, [connectionId]: target.executing },
+      };
+    }),
+
+  renameQueryTab: (connectionId, tabId, title) =>
+    set((s) => {
+      const clean = title.trim();
+      if (!clean) return s;
+      const { tabs } = ensureTabs(
+        s.queryTabsMap,
+        s.activeQueryTabMap,
+        connectionId,
+        s.cqlDraftMap[connectionId] ?? ''
+      );
+      return {
+        queryTabsMap: {
+          ...s.queryTabsMap,
+          [connectionId]: tabs.map((t) =>
+            t.id === tabId ? { ...t, title: clean, dirty: true } : t
+          ),
+        },
+        queryTabsDirtyMap: {
+          ...s.queryTabsDirtyMap,
+          [connectionId]: true,
+        },
+      };
+    }),
+
+  setQueryTabCql: (connectionId, tabId, cql) =>
+    set((s) => {
+      const { tabs, activeTabId } = ensureTabs(
+        s.queryTabsMap,
+        s.activeQueryTabMap,
+        connectionId,
+        s.cqlDraftMap[connectionId] ?? ''
+      );
+      const nextTabs = tabs.map((t) => (t.id === tabId ? { ...t, cql, dirty: true } : t));
+      return {
+        queryTabsMap: { ...s.queryTabsMap, [connectionId]: nextTabs },
+        activeQueryTabMap: { ...s.activeQueryTabMap, [connectionId]: activeTabId },
+        queryTabsDirtyMap: { ...s.queryTabsDirtyMap, [connectionId]: true },
+        cqlDraftMap:
+          activeTabId === tabId
+            ? { ...s.cqlDraftMap, [connectionId]: cql }
+            : s.cqlDraftMap,
+      };
+    }),
+
+  saveQueryTabs: async (connectionId) => {
+    if (!window.labrador) {
+      return { saved: false, error: 'Electron IPC bridge is unavailable' };
+    }
+    const s = get();
+    const { tabs, activeTabId } = ensureTabs(
+      s.queryTabsMap,
+      s.activeQueryTabMap,
+      connectionId,
+      s.cqlDraftMap[connectionId] ?? ''
+    );
+    const res = await window.labrador.saveCqlTabs(
+      connectionId,
+      tabs.map((t) => ({ id: t.id, title: t.title, cql: t.cql })),
+      activeTabId,
+      s.settings.cqlTabsDir
+    );
+    if (res.saved) {
+      set((state) => ({
+        queryTabsMap: {
+          ...state.queryTabsMap,
+          [connectionId]: (state.queryTabsMap[connectionId] || tabs).map((t) => ({
+            ...t,
+            dirty: false,
+          })),
+        },
+        queryTabsDirtyMap: { ...state.queryTabsDirtyMap, [connectionId]: false },
+      }));
+    }
+    return res;
+  },
+
+  loadQueryTabs: async (connectionId) => {
+    if (!window.labrador) return false;
+    const s = get();
+    const loaded = await window.labrador.loadCqlTabs(
+      connectionId,
+      s.settings.cqlTabsDir
+    );
+    if (!loaded || loaded.tabs.length === 0) return false;
+
+    const restoredTabs: QueryTab[] = loaded.tabs.map((t) => ({
+      id: t.id,
+      title: t.title,
+      cql: t.cql,
+      result: null,
+      error: null,
+      executing: false,
+      dirty: false,
+    }));
+    const activeId =
+      loaded.activeTabId && restoredTabs.some((t) => t.id === loaded.activeTabId)
+        ? loaded.activeTabId
+        : restoredTabs[0].id;
+    const activeTab = restoredTabs.find((t) => t.id === activeId) ?? restoredTabs[0];
+
+    set((state) => ({
+      queryTabsMap: { ...state.queryTabsMap, [connectionId]: restoredTabs },
+      activeQueryTabMap: { ...state.activeQueryTabMap, [connectionId]: activeId },
+      cqlDraftMap: { ...state.cqlDraftMap, [connectionId]: activeTab.cql },
+      queryTabsDirtyMap: { ...state.queryTabsDirtyMap, [connectionId]: false },
+    }));
+    return true;
+  },
+
+  executeQuery: async (connectionId, cql, tabId) => {
+    const stateBefore = get();
+    const conn = stateBefore.connections.find((c) => c.id === connectionId);
+    const { tabs: initialTabs, activeTabId: defaultActiveTabId } = ensureTabs(
+      stateBefore.queryTabsMap,
+      stateBefore.activeQueryTabMap,
+      connectionId,
+      stateBefore.cqlDraftMap[connectionId] ?? ''
+    );
+    const targetTabId = tabId || defaultActiveTabId;
+
+    set((s) => {
+      const curTabs = s.queryTabsMap[connectionId] || initialTabs;
+      const nextTabs = curTabs.map((t) =>
+        t.id === targetTabId ? { ...t, executing: true, error: null } : t
+      );
+      const isTargetActive =
+        (s.activeQueryTabMap[connectionId] || defaultActiveTabId) === targetTabId;
+      return {
+        queryTabsMap: { ...s.queryTabsMap, [connectionId]: nextTabs },
+        activeQueryTabMap: {
+          ...s.activeQueryTabMap,
+          [connectionId]: s.activeQueryTabMap[connectionId] || defaultActiveTabId,
+        },
+        executingMap: isTargetActive
+          ? { ...s.executingMap, [connectionId]: true }
+          : s.executingMap,
+        queryErrorMap: isTargetActive
+          ? { ...s.queryErrorMap, [connectionId]: null }
+          : s.queryErrorMap,
+      };
+    });
 
     const start = Date.now();
     try {
@@ -279,11 +627,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
       const nextHistory = await window.labrador.addHistory(historyItem);
 
-      set((s) => ({
-        queryResultMap: { ...s.queryResultMap, [connectionId]: res },
-        executingMap: { ...s.executingMap, [connectionId]: false },
-        history: nextHistory,
-      }));
+      set((s) => {
+        const curTabs = s.queryTabsMap[connectionId] || initialTabs;
+        const nextTabs = curTabs.map((t) =>
+          t.id === targetTabId
+            ? { ...t, result: res, error: null, executing: false }
+            : t
+        );
+        const isTargetActive =
+          (s.activeQueryTabMap[connectionId] || defaultActiveTabId) === targetTabId;
+        return {
+          queryTabsMap: { ...s.queryTabsMap, [connectionId]: nextTabs },
+          queryResultMap: isTargetActive
+            ? { ...s.queryResultMap, [connectionId]: res }
+            : s.queryResultMap,
+          executingMap: isTargetActive
+            ? { ...s.executingMap, [connectionId]: false }
+            : s.executingMap,
+          history: nextHistory,
+        };
+      });
       return res;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -301,10 +664,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         set({ history: nextHistory });
       }
-      set((s) => ({
-        queryErrorMap: { ...s.queryErrorMap, [connectionId]: message },
-        executingMap: { ...s.executingMap, [connectionId]: false },
-      }));
+      set((s) => {
+        const curTabs = s.queryTabsMap[connectionId] || initialTabs;
+        const nextTabs = curTabs.map((t) =>
+          t.id === targetTabId ? { ...t, error: message, executing: false } : t
+        );
+        const isTargetActive =
+          (s.activeQueryTabMap[connectionId] || defaultActiveTabId) === targetTabId;
+        return {
+          queryTabsMap: { ...s.queryTabsMap, [connectionId]: nextTabs },
+          queryErrorMap: isTargetActive
+            ? { ...s.queryErrorMap, [connectionId]: message }
+            : s.queryErrorMap,
+          executingMap: isTargetActive
+            ? { ...s.executingMap, [connectionId]: false }
+            : s.executingMap,
+        };
+      });
       return null;
     }
   },

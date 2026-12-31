@@ -224,14 +224,14 @@ export function FilterTab() {
           <p className="text-xs text-ink-muted">{t('query.noTableSelected')}</p>
         ) : (
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
               <span className="text-xs font-medium text-ink-secondary">
                 {t('query.conditions')}
               </span>
               <button
                 type="button"
                 onClick={addCondition}
-                className="flex items-center gap-1 rounded-lg bg-brand-soft px-2.5 py-1 text-[11px] font-medium text-brand hover:brightness-95"
+                className="flex items-center gap-1 rounded-lg border border-brand-border/50 bg-brand-soft px-2.5 py-1 text-[11px] font-semibold text-brand hover:brightness-95"
               >
                 <Plus className="h-3 w-3" />
                 <span>{t('query.addCondition')}</span>

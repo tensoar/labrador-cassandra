@@ -18,13 +18,29 @@ export interface AppSettings {
   customDarkPrimary?: string;
   defaultPageSize: number;
   editorFontSize: number;
+  cqlTabsDir?: string;
+}
+
+export interface SavedQueryTab {
+  id: string;
+  title: string;
+  cql: string;
+}
+
+export interface ConnectionNode {
+  host: string;
+  port: number;
+}
+
+export function formatConnectionNodes(nodes?: ConnectionNode[] | null): string {
+  if (!Array.isArray(nodes) || nodes.length === 0) return '';
+  return nodes.map((n) => `${n.host}:${n.port}`).join(', ');
 }
 
 export interface ConnectionConfig {
   id: string;
   name: string;
-  hosts: string;
-  port: number;
+  nodes: ConnectionNode[];
   datacenter: string;
   username?: string;
   password?: string;
@@ -88,6 +104,32 @@ export interface KeyspaceInfo {
   isSystem: boolean;
 }
 
+export interface KeyspaceDetail {
+  name: string;
+  durableWrites: boolean;
+  replication: Record<string, string>;
+  tableCount: number;
+  isSystem: boolean;
+  ddl: string;
+}
+
+export interface TableDetail {
+  keyspace: string;
+  name: string;
+  columns: ColumnInfo[];
+  partitionKeys: string[];
+  clusteringKeys: string[];
+  ddl: string;
+}
+
+export interface CreateKeyspaceInput {
+  name: string;
+  replicationClass: 'SimpleStrategy' | 'NetworkTopologyStrategy';
+  replicationFactor: number;
+  durableWrites: boolean;
+  datacenter?: string;
+}
+
 export interface QueryResult {
   query: string;
   isSelect: boolean;
@@ -142,6 +184,14 @@ export interface LabradorAPI {
   getSchemaTree: (id: string, forceRefresh?: boolean) => Promise<KeyspaceInfo[]>;
   executeCql: (id: string, cql: string) => Promise<QueryResult>;
 
+  // Schema / Database management
+  listKeyspaceDetails: (id: string) => Promise<KeyspaceDetail[]>;
+  getTableDetail: (id: string, keyspace: string, table: string) => Promise<TableDetail>;
+  createKeyspace: (id: string, input: CreateKeyspaceInput) => Promise<QueryResult>;
+  dropKeyspace: (id: string, keyspace: string) => Promise<QueryResult>;
+  truncateTable: (id: string, keyspace: string, table: string) => Promise<QueryResult>;
+  dropTable: (id: string, keyspace: string, table: string) => Promise<QueryResult>;
+
   // Settings & History (TypeORM + SQLite)
   getSettings: () => Promise<AppSettings>;
   saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
@@ -149,6 +199,18 @@ export interface LabradorAPI {
   addHistory: (item: Omit<QueryHistoryItem, 'id'>) => Promise<QueryHistoryItem[]>;
   clearHistory: () => Promise<boolean>;
 
-  // File export
+  // File export & CQL tabs persistence
   saveExportFile: (req: ExportSaveRequest) => Promise<ExportSaveResult>;
+  pickDirectory: (defaultPath?: string) => Promise<string | null>;
+  getDefaultCqlTabsDir: () => Promise<string>;
+  saveCqlTabs: (
+    connectionId: string,
+    tabs: SavedQueryTab[],
+    activeTabId: string,
+    dir?: string
+  ) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+  loadCqlTabs: (
+    connectionId: string,
+    dir?: string
+  ) => Promise<{ tabs: SavedQueryTab[]; activeTabId?: string } | null>;
 }

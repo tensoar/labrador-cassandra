@@ -13,9 +13,11 @@ import type {
 import {
   ALL_ENTITY_SCHEMAS,
   AppSettingSchema,
+  ConnectionNodeSchema,
   ConnectionSchema,
   QueryHistorySchema,
   type AppSettingRecord,
+  type ConnectionNodeRecord,
   type ConnectionRecord,
   type QueryHistoryRecord,
 } from './entities';
@@ -41,12 +43,18 @@ function resolveDatabasePath(): string {
   return path.join(dir, 'labrador.sqlite');
 }
 
-function toConnectionConfig(record: ConnectionRecord): ConnectionConfig {
+function toConnectionConfig(
+  record: ConnectionRecord,
+  nodeRecords: ConnectionNodeRecord[] = []
+): ConnectionConfig {
+  const ordered = [...nodeRecords].sort((a, b) => a.sortOrder - b.sortOrder);
   return {
     id: record.id,
     name: record.name,
-    hosts: record.hosts,
-    port: Number(record.port) || 9042,
+    nodes: ordered.map((n) => ({
+      host: n.host,
+      port: Number(n.port),
+    })),
     datacenter: record.datacenter,
     username: record.username || undefined,
     password: record.password || undefined,
@@ -144,44 +152,74 @@ export class DatabaseService {
   static async listConnections(): Promise<ConnectionConfig[]> {
     const repo = await this.connRepo();
     const rows = await repo.find({
+      relations: ['nodes'],
       order: { isFavorite: 'DESC', lastConnectedAt: 'DESC', updatedAt: 'DESC' },
     });
-    return rows.map(toConnectionConfig);
+    return rows.map((row) => toConnectionConfig(row, row.nodes || []));
   }
 
   static async getConnection(id: string): Promise<ConnectionConfig | null> {
     const repo = await this.connRepo();
-    const row = await repo.findOneBy({ id });
-    return row ? toConnectionConfig(row) : null;
+    const row = await repo.findOne({
+      where: { id },
+      relations: ['nodes'],
+    });
+    return row ? toConnectionConfig(row, row.nodes || []) : null;
   }
 
   static async saveConnection(
     input: ConnectionInput,
     id?: string
   ): Promise<ConnectionConfig> {
-    const repo = await this.connRepo();
+    const ds = await this.init();
     const now = Date.now();
-    const existing = id ? await repo.findOneBy({ id }) : null;
 
-    const record: ConnectionRecord = {
-      id: existing?.id || id || crypto.randomUUID(),
-      name: input.name.trim(),
-      hosts: input.hosts.trim(),
-      port: Number(input.port) || 9042,
-      datacenter: input.datacenter.trim() || 'datacenter1',
-      username: input.username?.trim() || null,
-      password: input.password ?? null,
-      ssl: Boolean(input.ssl),
-      connectTimeout: Number(input.connectTimeout) || 8000,
-      colorTag: input.colorTag || null,
-      isFavorite: Boolean(input.isFavorite ?? existing?.isFavorite ?? false),
-      lastConnectedAt: existing?.lastConnectedAt ?? null,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
+    const sanitizedNodes = (input.nodes || [])
+      .map((n) => ({
+        host: n.host.trim(),
+        port: Math.min(65535, Math.max(1, Number(n.port))),
+      }))
+      .filter((n) => n.host.length > 0 && Number.isFinite(n.port));
 
-    const saved = await repo.save(record);
-    return toConnectionConfig(saved);
+    if (sanitizedNodes.length === 0) {
+      throw new Error('At least one valid cluster node (host and port) is required');
+    }
+
+    return ds.transaction(async (manager) => {
+      const connRepo = manager.getRepository(ConnectionSchema);
+      const nodeRepo = manager.getRepository(ConnectionNodeSchema);
+      const existing = id ? await connRepo.findOneBy({ id }) : null;
+      const connId = existing?.id || id || crypto.randomUUID();
+
+      const record: ConnectionRecord = {
+        id: connId,
+        name: input.name.trim(),
+        datacenter: input.datacenter.trim() || 'datacenter1',
+        username: input.username?.trim() || null,
+        password: input.password ?? null,
+        ssl: Boolean(input.ssl),
+        connectTimeout: Number(input.connectTimeout) || 8000,
+        colorTag: input.colorTag || null,
+        isFavorite: Boolean(input.isFavorite ?? existing?.isFavorite ?? false),
+        lastConnectedAt: existing?.lastConnectedAt ?? null,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+
+      const saved = await connRepo.save(record);
+
+      await nodeRepo.delete({ connectionId: connId });
+      const nodeRecords: ConnectionNodeRecord[] = sanitizedNodes.map((n, idx) => ({
+        id: crypto.randomUUID(),
+        connectionId: connId,
+        host: n.host,
+        port: n.port,
+        sortOrder: idx,
+      }));
+      await nodeRepo.insert(nodeRecords);
+
+      return toConnectionConfig(saved, nodeRecords);
+    });
   }
 
   static async markConnectionActive(id: string): Promise<void> {

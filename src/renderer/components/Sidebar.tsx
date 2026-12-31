@@ -17,9 +17,11 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
+import { formatConnectionNodes } from '../../shared/types';
 import { Logo } from './Logo';
 import type { ConnectionConfig } from '../../shared/types';
 import { ConfirmModal } from './modals/ConfirmModal';
+import { getCqlTypeBadgeClass } from '../utils/cqlDdlUtils';
 
 export function Sidebar() {
   const { t } = useI18n();
@@ -56,7 +58,7 @@ export function Sidebar() {
     return connections.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
-        c.hosts.toLowerCase().includes(q) ||
+        formatConnectionNodes(c.nodes).toLowerCase().includes(q) ||
         c.datacenter.toLowerCase().includes(q)
     );
   }, [connections, connSearch]);
@@ -225,7 +227,7 @@ export function Sidebar() {
                         {conn.name}
                       </div>
                       <div className="truncate font-mono text-[10px] text-ink-muted">
-                        {conn.hosts}:{conn.port}
+                        {formatConnectionNodes(conn.nodes)}
                       </div>
                     </div>
                   </div>
@@ -343,7 +345,7 @@ export function Sidebar() {
                             const tblOpen = Boolean(expandedTables[tblKey]);
                             return (
                               <div key={tblKey}>
-                                <div className="group flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink">
+                                <div className="group flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-surface-hover">
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -389,7 +391,7 @@ export function Sidebar() {
                                         key={col.name}
                                         type="button"
                                         onClick={() => handleCopyText(col.name)}
-                                        className="flex w-full items-center justify-between gap-1.5 rounded px-1.5 py-0.5 text-left text-[11px] text-ink-secondary hover:bg-surface-hover hover:text-ink"
+                                        className="flex w-full items-center justify-between gap-1.5 rounded px-1.5 py-0.5 text-left text-[11px] font-medium text-ink hover:bg-surface-hover"
                                       >
                                         <span className="flex min-w-0 items-center gap-1.5">
                                           {col.isPartitionKey ? (
@@ -403,7 +405,11 @@ export function Sidebar() {
                                             {col.name}
                                           </span>
                                         </span>
-                                        <span className="shrink-0 rounded bg-surface-muted px-1 py-0.2 font-mono text-[9px] text-ink-muted">
+                                        <span
+                                          className={`shrink-0 rounded border px-1 py-0.2 font-mono text-[9px] font-semibold ${getCqlTypeBadgeClass(
+                                            col.typeName
+                                          )}`}
+                                        >
                                           {col.typeName}
                                         </span>
                                       </button>

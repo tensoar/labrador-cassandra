@@ -3,8 +3,10 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   CheckCircle2,
   Loader2,
+  Plus,
   Server,
   ShieldCheck,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -12,8 +14,17 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { ConnectionInput, ConnectionTestResult } from '../../../shared/types';
 
+interface HostNodeEntry {
+  id: string;
+  host: string;
+  port: string;
+}
+
+const makeNodeId = () => `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
 export function ConnectionModal() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isZh = locale === 'zh-CN';
   const {
     connectionModalOpen,
     editingConnection,
@@ -24,8 +35,9 @@ export function ConnectionModal() {
   } = useAppStore();
 
   const [name, setName] = useState('');
-  const [hosts, setHosts] = useState('127.0.0.1');
-  const [port, setPort] = useState('9042');
+  const [nodes, setNodes] = useState<HostNodeEntry[]>([
+    { id: makeNodeId(), host: '127.0.0.1', port: '9042' },
+  ]);
   const [datacenter, setDatacenter] = useState('datacenter1');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -40,8 +52,15 @@ export function ConnectionModal() {
     if (connectionModalOpen) {
       if (editingConnection) {
         setName(editingConnection.name);
-        setHosts(editingConnection.hosts);
-        setPort(String(editingConnection.port || 9042));
+        setNodes(
+          editingConnection.nodes.length > 0
+            ? editingConnection.nodes.map((n) => ({
+                id: makeNodeId(),
+                host: n.host,
+                port: String(n.port),
+              }))
+            : [{ id: makeNodeId(), host: '127.0.0.1', port: '9042' }]
+        );
         setDatacenter(editingConnection.datacenter || 'datacenter1');
         setUsername(editingConnection.username || '');
         setPassword(editingConnection.password || '');
@@ -49,8 +68,7 @@ export function ConnectionModal() {
         setSsl(Boolean(editingConnection.ssl));
       } else {
         setName('');
-        setHosts('127.0.0.1');
-        setPort('9042');
+        setNodes([{ id: makeNodeId(), host: '127.0.0.1', port: '9042' }]);
         setDatacenter('datacenter1');
         setUsername('');
         setPassword('');
@@ -61,19 +79,39 @@ export function ConnectionModal() {
     }
   }, [connectionModalOpen, editingConnection]);
 
+  const getValidNodes = () =>
+    nodes
+      .map((n) => ({
+        host: n.host.trim(),
+        port: Math.min(65535, Math.max(1, Number(n.port) || 9042)),
+      }))
+      .filter((n) => n.host.length > 0);
+
   const buildInput = (): ConnectionInput => ({
-    name: name.trim(),
-    hosts: hosts.trim(),
-    port: Number(port) || 9042,
-    datacenter: datacenter.trim(),
-    username: username.trim() || undefined,
-    password: password || undefined,
-    connectTimeout: Number(timeout) || 8000,
-    ssl,
+      name: name.trim(),
+      nodes: getValidNodes(),
+      datacenter: datacenter.trim(),
+      username: username.trim() || undefined,
+      password: password || undefined,
+      connectTimeout: Number(timeout) || 8000,
+      ssl,
   });
 
+  const handleAddNode = () => {
+    const lastPort = nodes[nodes.length - 1]?.port || '9042';
+    setNodes((prev) => [...prev, { id: makeNodeId(), host: '', port: lastPort }]);
+  };
+
+  const handleUpdateNode = (id: string, patch: Partial<Pick<HostNodeEntry, 'host' | 'port'>>) => {
+    setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, ...patch } : n)));
+  };
+
+  const handleRemoveNode = (id: string) => {
+    setNodes((prev) => (prev.length > 1 ? prev.filter((n) => n.id !== id) : prev));
+  };
+
   const handleTest = async () => {
-    if (!hosts.trim() || !datacenter.trim()) {
+    if (getValidNodes().length === 0 || !datacenter.trim()) {
       toast('warning', t('connection.validationRequired'));
       return;
     }
@@ -100,7 +138,7 @@ export function ConnectionModal() {
   };
 
   const handleSave = async (connectAfter: boolean) => {
-    if (!name.trim() || !hosts.trim() || !datacenter.trim()) {
+    if (!name.trim() || getValidNodes().length === 0 || !datacenter.trim()) {
       toast('warning', t('connection.validationRequired'));
       return;
     }
@@ -184,30 +222,57 @@ export function ConnectionModal() {
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
-                  <label className="mb-1.5 block text-xs font-medium text-ink-secondary">
-                    {t('connection.hosts')} *
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-ink-secondary">
+                    {isZh ? '集群节点（主机地址与端口）*' : 'Cluster Nodes (Host & Port) *'}
                   </label>
-                  <input
-                    type="text"
-                    value={hosts}
-                    onChange={(e) => setHosts(e.target.value)}
-                    placeholder={t('connection.hostsPlaceholder')}
-                    className={`${inputClass} font-mono`}
-                  />
+                  <button
+                    type="button"
+                    onClick={handleAddNode}
+                    className="flex items-center gap-1 rounded-lg bg-brand-soft px-2.5 py-1 text-[11px] font-semibold text-brand transition-opacity hover:brightness-95"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{isZh ? '添加节点' : 'Add Node'}</span>
+                  </button>
                 </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-ink-secondary">
-                    {t('connection.port')}
-                  </label>
-                  <input
-                    type="number"
-                    value={port}
-                    onChange={(e) => setPort(e.target.value)}
-                    className={`${inputClass} font-mono`}
-                  />
+                <div className="space-y-2 rounded-xl border border-line bg-surface-muted/40 p-2.5">
+                  {nodes.map((node) => (
+                    <div key={node.id} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={node.host}
+                        onChange={(e) => handleUpdateNode(node.id, { host: e.target.value })}
+                        placeholder="127.0.0.1"
+                        className="min-w-0 flex-1 rounded-xl border border-line bg-surface-muted px-3 py-1.5 font-mono text-xs text-ink placeholder:text-ink-muted transition-colors focus:border-brand focus:bg-surface focus:outline-none"
+                      />
+                      <span className="shrink-0 font-mono text-xs text-ink-muted">:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={node.port}
+                        onChange={(e) => handleUpdateNode(node.id, { port: e.target.value })}
+                        placeholder="9042"
+                        className="w-20 shrink-0 rounded-xl border border-line bg-surface-muted px-2.5 py-1.5 font-mono text-xs text-ink placeholder:text-ink-muted transition-colors focus:border-brand focus:bg-surface focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={nodes.length <= 1}
+                        onClick={() => handleRemoveNode(node.id)}
+                        title={isZh ? '删除节点' : 'Remove node'}
+                        className="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-rose-500/10 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-30"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
                 </div>
+                <p className="mt-1 text-[10px] text-ink-muted">
+                  {isZh
+                    ? '每个节点独立存储主机与端口（如 10.0.0.1:9042、10.0.0.2:9043），持久化到 connection_nodes 表。'
+                    : 'Each node can have its own port (e.g. 10.0.0.1:9042, 10.0.0.2:9043).'}
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
