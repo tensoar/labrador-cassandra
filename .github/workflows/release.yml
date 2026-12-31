@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v2.0.0)
+        required: true
+        type: string
+      title:
+        description: Release title (optional, defaults to tag)
+        required: false
+        default: ''
+        type: string
+      body:
+        description: Release notes body (leave empty to auto-generate notes)
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: Mark as pre-release
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build All Platforms
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: all
+      arch: all
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: List artifacts to publish
+        shell: bash
+        run: |
+          ls -lh release-artifacts/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: ${{ inputs.title || inputs.tag }}
+          body: ${{ inputs.body }}
+          prerelease: ${{ inputs.prerelease }}
+          generate_release_notes: ${{ inputs.body == '' }}
+          files: |
+            release-artifacts/*

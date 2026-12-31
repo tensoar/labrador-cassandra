@@ -1,0 +1,462 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target platform
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - linux
+          - macos
+          - windows
+      arch:
+        description: Target architecture
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - x64
+          - arm64
+  workflow_call:
+    inputs:
+      platform:
+        description: Target platform (all | linux | macos | windows)
+        required: false
+        default: all
+        type: string
+      arch:
+        description: Target architecture (all | x64 | arm64)
+        required: false
+        default: all
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: labrador-cassandra
+  NATIVE_MODULE: better-sqlite3
+  NODE_VERSION: '22'
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  prepare:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      run-linux: ${{ steps.matrix.outputs.run_linux }}
+      run-macos: ${{ steps.matrix.outputs.run_macos }}
+      run-windows: ${{ steps.matrix.outputs.run_windows }}
+      linux-matrix: ${{ steps.matrix.outputs.linux_matrix }}
+      macos-matrix: ${{ steps.matrix.outputs.macos_matrix }}
+      windows-matrix: ${{ steps.matrix.outputs.windows_matrix }}
+    steps:
+      - name: Generate platform matrices
+        id: matrix
+        shell: bash
+        run: |
+          PLATFORM="${{ inputs.platform || 'all' }}"
+          ARCH="${{ inputs.arch || 'all' }}"
+
+          node - <<'EOF'
+          const fs = require('fs');
+          const platform = process.env.PLATFORM || 'all';
+          const arch = process.env.ARCH || 'all';
+
+          const filterArch = (items) =>
+            arch === 'all' ? items : items.filter((item) => item.arch === arch);
+
+          const linux = filterArch([
+            { arch: 'x64', runner: 'ubuntu-latest' },
+            { arch: 'arm64', runner: 'ubuntu-24.04-arm' },
+          ]);
+          const macos = filterArch([
+            { arch: 'x64', runner: 'macos-15-intel' },
+            { arch: 'arm64', runner: 'macos-latest' },
+          ]);
+          const windows = filterArch([
+            { arch: 'x64', runner: 'windows-latest' },
+            { arch: 'arm64', runner: 'windows-latest' },
+          ]);
+
+          const runLinux = (platform === 'all' || platform === 'linux') && linux.length > 0;
+          const runMacos = (platform === 'all' || platform === 'macos') && macos.length > 0;
+          const runWindows = (platform === 'all' || platform === 'windows') && windows.length > 0;
+
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, `run_linux=${runLinux}\n`);
+          fs.appendFileSync(out, `run_macos=${runMacos}\n`);
+          fs.appendFileSync(out, `run_windows=${runWindows}\n`);
+          fs.appendFileSync(out, `linux_matrix=${JSON.stringify({ include: linux })}\n`);
+          fs.appendFileSync(out, `macos_matrix=${JSON.stringify({ include: macos })}\n`);
+          fs.appendFileSync(out, `windows_matrix=${JSON.stringify({ include: windows })}\n`);
+          EOF
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+          ARCH: ${{ inputs.arch || 'all' }}
+
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.run-linux == 'true'
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:20.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.linux-matrix) }}
+    steps:
+      - name: Install system dependencies & GCC 11+
+        shell: bash
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl software-properties-common \
+            build-essential python3 libfuse2 tar binutils git
+          add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          apt-get update
+          apt-get install -y --no-install-recommends gcc-11 g++-11
+          gcc-11 --version
+          g++-11 --version
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Enable Yarn
+        shell: bash
+        run: |
+          corepack enable || npm install -g yarn
+          yarn --version
+
+      - name: Clean CI mirror overrides
+        shell: bash
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+
+          // Remove electronDownload block from electron-builder.yml
+          for (const cfg of ['electron-builder.yml', 'electron-builder.yaml']) {
+            if (!fs.existsSync(cfg)) continue;
+            const lines = fs.readFileSync(cfg, 'utf8').split(/\r?\n/);
+            const out = [];
+            let skipping = false;
+            for (const line of lines) {
+              if (/^electronDownload\s*:/.test(line)) {
+                skipping = true;
+                continue;
+              }
+              if (skipping) {
+                if (line.trim() === '' || /^\s+/.test(line)) continue;
+                skipping = false;
+              }
+              out.push(line);
+            }
+            fs.writeFileSync(cfg, out.join('\n'), 'utf8');
+            console.log(`Cleaned ${cfg}`);
+          }
+
+          // Remove electron*mirror / npmmirror overrides from .npmrc / .yarnrc
+          for (const rc of ['.npmrc', '.yarnrc']) {
+            if (!fs.existsSync(rc)) continue;
+            const lines = fs.readFileSync(rc, 'utf8').split(/\r?\n/);
+            const filtered = lines.filter(
+              (l) => !/(electron.*mirror|npmmirror)/i.test(l)
+            );
+            fs.writeFileSync(rc, filtered.join('\n'), 'utf8');
+            console.log(`Cleaned ${rc}`);
+          }
+          EOF
+
+      - name: Install dependencies
+        shell: bash
+        run: yarn install --frozen-lockfile || yarn install
+
+      - name: Rebuild native module (${{ env.NATIVE_MODULE }}) with static libstdc++/libgcc
+        shell: bash
+        run: |
+          CC=gcc-11 CXX=g++-11 LDFLAGS="-static-libstdc++ -static-libgcc" \
+            npm_config_build_from_source=true \
+            npx @electron/rebuild -f -w "${{ env.NATIVE_MODULE }}" --arch="${{ matrix.arch }}" --build-from-source
+
+      - name: Verify GLIBC / GLIBCXX symbol versions
+        shell: bash
+        run: |
+          NODE_FILES=$(find "node_modules/${{ env.NATIVE_MODULE }}" -name "*.node" -type f)
+          if [ -z "$NODE_FILES" ]; then
+            echo "ERROR: No .node binary found for ${{ env.NATIVE_MODULE }}"
+            exit 1
+          fi
+          for f in $NODE_FILES; do
+            echo "=== Checking $f ==="
+            objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+|GLIBCXX_[0-9.]+' | sort -Vu | tail -n 10 || true
+          done
+
+      - name: Build application
+        shell: bash
+        run: npx electron-vite build
+
+      - name: Package installers (AppImage & deb)
+        shell: bash
+        run: |
+          npx electron-builder \
+            --linux AppImage deb \
+            --${{ matrix.arch }} \
+            -c.npmRebuild=false \
+            -c.appImage.artifactName='${name}-${version}-linux-${arch}.${ext}' \
+            -c.deb.artifactName='${name}-${version}-linux-${arch}.${ext}' \
+            --publish never
+
+      - name: Package unpacked archive
+        shell: bash
+        run: |
+          rm -rf dist-unpacked release/linux-*unpacked
+          npx electron-builder \
+            --linux dir \
+            --${{ matrix.arch }} \
+            -c.npmRebuild=false \
+            --publish never
+          UNPACKED_DIR=$(find release -maxdepth 2 -type d -name "linux*unpacked" | head -n 1)
+          if [ -z "$UNPACKED_DIR" ]; then
+            echo "ERROR: Unpacked directory not found under release/"
+            exit 1
+          fi
+          OUT_TAR="release/${{ env.APP_NAME }}-linux-${{ matrix.arch }}-unpacked.tar.gz"
+          tar -czf "$OUT_TAR" -C "$(dirname "$UNPACKED_DIR")" "$(basename "$UNPACKED_DIR")"
+          ls -lh release/
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-linux-${{ matrix.arch }}-AppImage
+          path: release/*.AppImage
+          if-no-files-found: error
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-linux-${{ matrix.arch }}-deb
+          path: release/*.deb
+          if-no-files-found: error
+
+      - name: Upload unpacked artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-linux-${{ matrix.arch }}-unpacked
+          path: release/${{ env.APP_NAME }}-linux-${{ matrix.arch }}-unpacked.tar.gz
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.run-macos == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.macos-matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Enable Yarn
+        shell: bash
+        run: |
+          corepack enable || npm install -g yarn
+          yarn --version
+
+      - name: Clean CI mirror overrides
+        shell: bash
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          for (const cfg of ['electron-builder.yml', 'electron-builder.yaml']) {
+            if (!fs.existsSync(cfg)) continue;
+            const lines = fs.readFileSync(cfg, 'utf8').split(/\r?\n/);
+            const out = [];
+            let skipping = false;
+            for (const line of lines) {
+              if (/^electronDownload\s*:/.test(line)) {
+                skipping = true;
+                continue;
+              }
+              if (skipping) {
+                if (line.trim() === '' || /^\s+/.test(line)) continue;
+                skipping = false;
+              }
+              out.push(line);
+            }
+            fs.writeFileSync(cfg, out.join('\n'), 'utf8');
+          }
+          for (const rc of ['.npmrc', '.yarnrc']) {
+            if (!fs.existsSync(rc)) continue;
+            const lines = fs.readFileSync(rc, 'utf8').split(/\r?\n/);
+            const filtered = lines.filter(
+              (l) => !/(electron.*mirror|npmmirror)/i.test(l)
+            );
+            fs.writeFileSync(rc, filtered.join('\n'), 'utf8');
+          }
+          EOF
+
+      - name: Install dependencies
+        shell: bash
+        run: yarn install --frozen-lockfile || yarn install
+
+      - name: Rebuild native module (${{ env.NATIVE_MODULE }})
+        shell: bash
+        run: npx @electron/rebuild -f -w "${{ env.NATIVE_MODULE }}" --arch="${{ matrix.arch }}"
+
+      - name: Build application
+        shell: bash
+        run: npx electron-vite build
+
+      - name: Package dmg installer
+        shell: bash
+        run: |
+          npx electron-builder \
+            --mac dmg \
+            --${{ matrix.arch }} \
+            -c.npmRebuild=false \
+            -c.dmg.artifactName='${name}-${version}-mac-${arch}.${ext}' \
+            --publish never
+
+      - name: Package unpacked archive
+        shell: bash
+        run: |
+          npx electron-builder \
+            --mac dir \
+            --${{ matrix.arch }} \
+            -c.npmRebuild=false \
+            --publish never
+          UNPACKED_DIR=$(find release -maxdepth 2 -type d -name "mac*" | head -n 1)
+          if [ -z "$UNPACKED_DIR" ]; then
+            echo "ERROR: macOS unpacked directory not found under release/"
+            exit 1
+          fi
+          ditto -c -k --keepParent "$UNPACKED_DIR" "release/${{ env.APP_NAME }}-macos-${{ matrix.arch }}-unpacked.zip"
+          ls -lh release/
+
+      - name: Upload dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-macos-${{ matrix.arch }}-dmg
+          path: release/*.dmg
+          if-no-files-found: error
+
+      - name: Upload unpacked artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-macos-${{ matrix.arch }}-unpacked
+          path: release/${{ env.APP_NAME }}-macos-${{ matrix.arch }}-unpacked.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.run-windows == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.windows-matrix) }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Enable Yarn
+        run: |
+          $ErrorActionPreference = 'Stop'
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { npm install -g yarn }
+          yarn --version
+
+      - name: Clean CI mirror overrides
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node -e "
+            const fs = require('fs');
+            for (const cfg of ['electron-builder.yml', 'electron-builder.yaml']) {
+              if (!fs.existsSync(cfg)) continue;
+              const lines = fs.readFileSync(cfg, 'utf8').split(/\r?\n/);
+              const out = [];
+              let skipping = false;
+              for (const line of lines) {
+                if (/^electronDownload\s*:/.test(line)) { skipping = true; continue; }
+                if (skipping) {
+                  if (line.trim() === '' || /^\s+/.test(line)) continue;
+                  skipping = false;
+                }
+                out.push(line);
+              }
+              fs.writeFileSync(cfg, out.join('\n'), 'utf8');
+            }
+            for (const rc of ['.npmrc', '.yarnrc']) {
+              if (!fs.existsSync(rc)) continue;
+              const lines = fs.readFileSync(rc, 'utf8').split(/\r?\n/);
+              fs.writeFileSync(rc, lines.filter(l => !/(electron.*mirror|npmmirror)/i.test(l)).join('\n'), 'utf8');
+            }
+          "
+
+      - name: Install dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          yarn install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { yarn install }
+
+      - name: Build application
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npx electron-vite build
+
+      - name: Package Windows installer (NSIS)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npx electron-builder --win --${{ matrix.arch }} '-c.npmRebuild=true' '-c.win.signAndEditExecutable=false' '-c.nsis.artifactName=${name}-${version}-win-${arch}-setup.${ext}' --publish never
+
+      - name: Package Windows unpacked archive
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npx electron-builder --win dir --${{ matrix.arch }} '-c.npmRebuild=true' '-c.win.signAndEditExecutable=false' --publish never
+          $unpackedDir = Get-ChildItem -Path release -Directory -Filter "win*unpacked" | Select-Object -First 1
+          if (-not $unpackedDir) {
+            throw "Windows unpacked directory not found under release/"
+          }
+          $zipPath = "release/${{ env.APP_NAME }}-windows-${{ matrix.arch }}-unpacked.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $unpackedDir.FullName -DestinationPath $zipPath -CompressionLevel Optimal
+          Get-ChildItem -Path release | Format-Table Name, Length
+
+      - name: Upload setup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-windows-${{ matrix.arch }}-setup
+          path: release/*.exe
+          if-no-files-found: error
+
+      - name: Upload unpacked artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-windows-${{ matrix.arch }}-unpacked
+          path: release/${{ env.APP_NAME }}-windows-${{ matrix.arch }}-unpacked.zip
+          if-no-files-found: error
