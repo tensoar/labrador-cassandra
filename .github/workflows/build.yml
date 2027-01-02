@@ -80,8 +80,8 @@ jobs:
             { arch: 'arm64', runner: 'macos-latest' },
           ]);
           const windows = filterArch([
-            { arch: 'x64', runner: 'windows-latest' },
-            { arch: 'arm64', runner: 'windows-latest' },
+            { arch: 'x64', runner: 'windows-2022' },
+            { arch: 'arm64', runner: 'windows-2022' },
           ]);
 
           const runLinux = (platform === 'all' || platform === 'linux') && linux.length > 0;
