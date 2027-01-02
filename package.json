@@ -1,6 +1,6 @@
 {
   "name": "labrador-cassandra-desktop",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Modern desktop client for Apache Cassandra with visual querying, analytics, and multi-axis curve visualization.",
   "main": "dist-electron/main.js",
   "homepage": "https://github.com/tensoar/labrador-cassandra-desktop",
