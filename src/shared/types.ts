@@ -18,6 +18,7 @@ export interface AppSettings {
   customDarkPrimary?: string;
   defaultPageSize: number;
   editorFontSize: number;
+  maxHistoryPerConnection: number;
   cqlTabsDir?: string;
 }
 

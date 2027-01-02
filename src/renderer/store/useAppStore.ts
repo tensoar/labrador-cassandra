@@ -50,12 +50,15 @@ export interface QueryTab {
   dirty?: boolean;
 }
 
+export const EMPTY_EDITOR_CQL = '';
+
 const DEFAULT_SETTINGS: AppSettings = {
   themeMode: 'light',
   locale: 'zh-CN',
   brandPresetId: 'teal',
   defaultPageSize: 50,
   editorFontSize: 14,
+  maxHistoryPerConnection: 2000,
 };
 
 interface AppState {
@@ -138,7 +141,7 @@ interface AppState {
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-function createQueryTab(title: string, initialCql = ''): QueryTab {
+function createQueryTab(title: string, initialCql = EMPTY_EDITOR_CQL): QueryTab {
   return {
     id: `qtab-${uid()}`,
     title,
@@ -400,7 +403,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         s.queryTabsMap,
         s.activeQueryTabMap,
         connectionId,
-        s.cqlDraftMap[connectionId] ?? ''
+        s.cqlDraftMap[connectionId] ?? EMPTY_EDITOR_CQL
       );
       const nextTabs = tabs.map((t) => (t.id === activeTabId ? { ...t, cql, dirty: true } : t));
       return {
@@ -411,7 +414,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
     }),
 
-  addQueryTab: (connectionId, initialCql = '', title) => {
+  addQueryTab: (connectionId, initialCql = EMPTY_EDITOR_CQL, title) => {
     const s = get();
     const { tabs } = ensureTabs(
       s.queryTabsMap,
@@ -598,7 +601,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const restoredTabs: QueryTab[] = loaded.tabs.map((t) => ({
       id: t.id,
       title: t.title,
-      cql: t.cql,
+      cql: t.cql || EMPTY_EDITOR_CQL,
       result: null,
       error: null,
       executing: false,

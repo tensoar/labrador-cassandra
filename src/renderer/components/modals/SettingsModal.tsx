@@ -310,6 +310,33 @@ export function SettingsModal() {
                   </div>
                 </div>
 
+                {/* Max History Per Connection */}
+                <div className="mt-3 rounded-xl border border-line bg-surface-muted/40 p-3">
+                  <div className="mb-1.5 flex items-center justify-between text-xs text-ink-secondary">
+                    <span className="font-medium">
+                      {t('settings.maxHistoryPerConnection')}
+                    </span>
+                    <input
+                      type="number"
+                      min={50}
+                      max={20000}
+                      step={100}
+                      value={settings.maxHistoryPerConnection ?? 2000}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        if (!Number.isFinite(raw)) return;
+                        void updateSettings({
+                          maxHistoryPerConnection: Math.min(20000, Math.max(50, Math.round(raw))),
+                        });
+                      }}
+                      className="w-24 rounded-lg border border-line bg-surface px-2.5 py-1 text-right font-mono text-xs text-ink focus:border-brand focus:outline-none"
+                    />
+                  </div>
+                  <p className="text-[10px] text-ink-muted">
+                    {t('settings.maxHistoryPerConnectionHint')}
+                  </p>
+                </div>
+
                 {/* CQL Tabs Save Directory */}
                 <div className="mt-3 rounded-xl border border-line bg-surface-muted/40 p-3">
                   <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-ink-secondary">

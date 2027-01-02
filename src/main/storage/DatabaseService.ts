@@ -22,7 +22,13 @@ import {
   type QueryHistoryRecord,
 } from './entities';
 
-const MAX_HISTORY_ITEMS = 200;
+const DEFAULT_MAX_HISTORY_PER_CONNECTION = 2000;
+
+function sanitizeMaxHistory(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_MAX_HISTORY_PER_CONNECTION;
+  return Math.min(20000, Math.max(50, Math.round(num)));
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   themeMode: 'light',
@@ -30,6 +36,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   brandPresetId: 'teal',
   defaultPageSize: 50,
   editorFontSize: 14,
+  maxHistoryPerConnection: DEFAULT_MAX_HISTORY_PER_CONNECTION,
 };
 
 function resolveDatabasePath(): string {
@@ -280,19 +287,34 @@ export class DatabaseService {
     return this.getSettings();
   }
 
-  // --- Query History (auto-pruned inside transaction) ---
+  // --- Query History (auto-pruned per connection inside transaction) ---
 
-  static async listHistory(limit = MAX_HISTORY_ITEMS): Promise<QueryHistoryItem[]> {
+  static async listHistory(limitPerConnection?: number): Promise<QueryHistoryItem[]> {
     const repo = await this.historyRepo();
+    const settings = await this.getSettings();
+    const maxPerConn = sanitizeMaxHistory(
+      limitPerConnection ?? settings.maxHistoryPerConnection
+    );
+
     const rows = await repo.find({
       order: { executedAt: 'DESC' },
-      take: limit,
     });
-    return rows.map(toHistoryItem);
+
+    const perConnCount = new Map<string, number>();
+    const kept: QueryHistoryRecord[] = [];
+    for (const row of rows) {
+      const count = perConnCount.get(row.connectionId) ?? 0;
+      if (count >= maxPerConn) continue;
+      perConnCount.set(row.connectionId, count + 1);
+      kept.push(row);
+    }
+    return kept.map(toHistoryItem);
   }
 
   static async addHistory(item: Omit<QueryHistoryItem, 'id'>): Promise<QueryHistoryItem[]> {
     const ds = await this.init();
+    const settings = await this.getSettings();
+    const maxPerConn = sanitizeMaxHistory(settings.maxHistoryPerConnection);
 
     await ds.transaction(async (manager) => {
       const repo = manager.getRepository(QueryHistorySchema);
@@ -308,13 +330,14 @@ export class DatabaseService {
         executedAt: item.executedAt || Date.now(),
       });
 
-      // Prune rows beyond MAX_HISTORY_ITEMS
+      // Prune rows beyond maxPerConn for this connection only
       const stale = await repo
         .createQueryBuilder('h')
         .select('h.id')
+        .where('h.connectionId = :connectionId', { connectionId: item.connectionId })
         .orderBy('h.executedAt', 'DESC')
-        .skip(MAX_HISTORY_ITEMS)
-        .take(500)
+        .skip(maxPerConn)
+        .take(5000)
         .getMany();
 
       if (stale.length > 0) {
@@ -322,7 +345,7 @@ export class DatabaseService {
       }
     });
 
-    return this.listHistory();
+    return this.listHistory(maxPerConn);
   }
 
   static async clearHistory(): Promise<boolean> {

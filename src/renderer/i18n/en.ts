@@ -292,6 +292,8 @@ export const en: TranslationDict = {
     editor: 'Editor & Table',
     editorFontSize: 'CQL Editor Font Size',
     defaultPageSize: 'Default Rows Per Page',
+    maxHistoryPerConnection: 'History Limit Per Connection',
+    maxHistoryPerConnectionHint: 'Defaults to 2000 entries per connection. Oldest entries for that connection are pruned automatically.',
     saved: 'Settings saved',
   },
   schemaMgr: {

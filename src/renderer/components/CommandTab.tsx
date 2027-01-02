@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { useAppStore, type QueryTab } from '../store/useAppStore';
+import { EMPTY_EDITOR_CQL, useAppStore, type QueryTab } from '../store/useAppStore';
 import { cqlDialect } from '../utils/cqlDdlUtils';
 import { createCqlSchemaCompletion } from '../utils/cqlCompletion';
 import { formatCql } from '../utils/dataUtils';
@@ -81,7 +81,7 @@ export function CommandTab() {
     () => ({
       id: 'default',
       title: isZh ? '查询 1' : 'Query 1',
-      cql: cqlDraftMap[connId] ?? '',
+      cql: cqlDraftMap[connId] ?? EMPTY_EDITOR_CQL,
       result: queryResultMap[connId] ?? null,
       error: queryErrorMap[connId] ?? null,
       executing: Boolean(executingMap[connId]),
@@ -307,6 +307,22 @@ export function CommandTab() {
       autocomplete: createCqlSchemaCompletion(keyspaces),
     });
 
+    const fullHeightTheme = EditorView.theme({
+      '&': {
+        height: '100%',
+      },
+      '.cm-scroller': {
+        height: '100%',
+        overflow: 'auto',
+      },
+      '.cm-content': {
+        minHeight: '100%',
+      },
+      '.cm-gutters': {
+        minHeight: '100%',
+      },
+    });
+
     return [
       sql({
         dialect: cqlDialect,
@@ -316,6 +332,7 @@ export function CommandTab() {
       schemaCompletion,
       runKeymap,
       selectionListener,
+      fullHeightTheme,
     ];
   }, [cqlSchema, keyspaces, handleExecute, handleExecuteSelection, handleSaveTabs]);
 
@@ -540,8 +557,8 @@ export function CommandTab() {
 
             <button
               type="button"
-              disabled={!cql}
-              onClick={() => handleUpdateCurrentCql('')}
+              disabled={!cql.trim()}
+              onClick={() => handleUpdateCurrentCql(EMPTY_EDITOR_CQL)}
               className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-hover hover:text-rose-500 disabled:opacity-40"
             >
               <Eraser className="h-3.5 w-3.5" />
@@ -557,7 +574,7 @@ export function CommandTab() {
         </div>
 
         <div
-          className="relative min-h-0 w-full overflow-auto font-mono"
+          className="relative min-h-0 w-full overflow-hidden font-mono"
           style={{
             height: `${editorHeight}px`,
             maxHeight: `${editorHeight}px`,
@@ -567,7 +584,8 @@ export function CommandTab() {
           <CodeMirror
             key={`${connId}:${activeTab.id}`}
             value={cql}
-            height="100%"
+            className="h-full"
+            height={`${editorHeight}px`}
             maxHeight={`${editorHeight}px`}
             theme={settings.themeMode === 'dark' ? oneDark : 'light'}
             extensions={editorExtensions}

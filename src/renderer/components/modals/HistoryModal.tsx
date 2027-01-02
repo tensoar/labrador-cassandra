@@ -21,6 +21,9 @@ export function HistoryModal() {
     setHistoryModalOpen,
     clearHistory,
     selectedConnectionId,
+    cqlDraftMap,
+    queryTabsMap,
+    activeQueryTabMap,
     setCqlDraft,
     setActiveTab,
     toast,
@@ -40,7 +43,16 @@ export function HistoryModal() {
 
   const handleLoad = (cql: string) => {
     if (selectedConnectionId) {
-      setCqlDraft(selectedConnectionId, cql);
+      const tabs = queryTabsMap[selectedConnectionId] || [];
+      const activeId = activeQueryTabMap[selectedConnectionId];
+      const activeTab = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
+      const current = activeTab?.cql ?? cqlDraftMap[selectedConnectionId] ?? '';
+      const currentTrimmed = current.trimEnd();
+      const incoming = cql.trim();
+      const nextCql = currentTrimmed
+        ? `${currentTrimmed}\n\n${incoming}\n\n`
+        : `${incoming}\n\n`;
+      setCqlDraft(selectedConnectionId, nextCql);
       setActiveTab('console');
       setHistoryModalOpen(false);
     }

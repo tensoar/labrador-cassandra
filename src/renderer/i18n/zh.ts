@@ -286,6 +286,8 @@ export const zh = {
     editor: '编辑器与表格',
     editorFontSize: 'CQL 编辑器字号',
     defaultPageSize: '默认每页行数',
+    maxHistoryPerConnection: '每个连接保留历史条数',
+    maxHistoryPerConnectionHint: '默认每个连接保留 2000 条查询历史，超出后自动清理该连接最早的记录。',
     saved: '设置已保存',
   },
   schemaMgr: {
