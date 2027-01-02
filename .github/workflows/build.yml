@@ -204,7 +204,7 @@ jobs:
 
       - name: Build application
         shell: bash
-        run: npx electron-vite build
+        run: yarn build
 
       - name: Package installers (AppImage & deb)
         shell: bash
@@ -322,7 +322,7 @@ jobs:
 
       - name: Build application
         shell: bash
-        run: npx electron-vite build
+        run: yarn build
 
       - name: Package dmg installer
         shell: bash
@@ -427,7 +427,7 @@ jobs:
       - name: Build application
         run: |
           $ErrorActionPreference = 'Stop'
-          npx electron-vite build
+          yarn build
 
       - name: Package Windows installer (NSIS)
         run: |
