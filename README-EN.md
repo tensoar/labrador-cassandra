@@ -1,6 +1,6 @@
 # Labrador cassandra desktop
 
-[中文](https://www.google.com/search?q=.%2FREADME.md)
+[中文](./README.md)
 
 A modern cross-platform desktop client for Apache Cassandra, offering cluster connection management, multi-tab CQL editing and querying, visual filtering, schema management, data export, and multi-axis curve analysis.
 
