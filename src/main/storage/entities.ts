@@ -7,6 +7,11 @@ export interface ConnectionRecord {
   username: string | null;
   password: string | null;
   ssl: boolean;
+  sslRejectUnauthorized: boolean;
+  sslCaPath: string | null;
+  sslCertPath: string | null;
+  sslKeyPath: string | null;
+  sslKeyPassphrase: string | null;
   connectTimeout: number;
   colorTag: string | null;
   isFavorite: boolean;
@@ -78,6 +83,27 @@ export const ConnectionSchema = new EntitySchema<ConnectionRecord>({
     ssl: {
       type: 'boolean',
       default: false,
+    },
+    sslRejectUnauthorized: {
+      type: 'boolean',
+      default: false,
+    },
+    sslCaPath: {
+      type: 'text',
+      nullable: true,
+    },
+    sslCertPath: {
+      type: 'text',
+      nullable: true,
+    },
+    sslKeyPath: {
+      type: 'text',
+      nullable: true,
+    },
+    sslKeyPassphrase: {
+      type: String,
+      length: 512,
+      nullable: true,
     },
     connectTimeout: {
       type: 'integer',

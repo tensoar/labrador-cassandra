@@ -45,6 +45,11 @@ export interface ConnectionConfig {
   username?: string;
   password?: string;
   ssl?: boolean;
+  sslRejectUnauthorized?: boolean;
+  sslCaPath?: string;
+  sslCertPath?: string;
+  sslKeyPath?: string;
+  sslKeyPassphrase?: string;
   connectTimeout?: number;
   colorTag?: string;
   isFavorite?: boolean;
@@ -202,6 +207,7 @@ export interface LabradorAPI {
   // File export & CQL tabs persistence
   saveExportFile: (req: ExportSaveRequest) => Promise<ExportSaveResult>;
   pickDirectory: (defaultPath?: string) => Promise<string | null>;
+  pickFile: (options?: { title?: string; extensions?: string[]; defaultPath?: string }) => Promise<string | null>;
   getDefaultCqlTabsDir: () => Promise<string>;
   saveCqlTabs: (
     connectionId: string,

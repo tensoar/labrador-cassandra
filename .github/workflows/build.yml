@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 env:
-  APP_NAME: labrador-cassandra
+  APP_NAME: labrador-cassandra-desktop
   NATIVE_MODULE: better-sqlite3
   NODE_VERSION: '22'
   CSC_IDENTITY_AUTO_DISCOVERY: 'false'

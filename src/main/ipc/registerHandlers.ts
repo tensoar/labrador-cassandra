@@ -130,6 +130,34 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     return path.join(resolveCqlTabsDir(customDir), `${safeId}.json`);
   };
 
+  ipcMain.handle(
+    'dialog:pick-file',
+    async (
+      _e,
+      opts?: { title?: string; extensions?: string[]; defaultPath?: string }
+    ) => {
+      const win = getMainWindow() ?? BrowserWindow.getFocusedWindow();
+      const filters =
+        opts?.extensions && opts.extensions.length > 0
+          ? [
+              { name: 'Certificate / Key Files', extensions: opts.extensions },
+              { name: 'All Files', extensions: ['*'] },
+            ]
+          : undefined;
+      const options: Electron.OpenDialogOptions = {
+        title: opts?.title,
+        defaultPath: opts?.defaultPath || app.getPath('home'),
+        properties: ['openFile'],
+        filters,
+      };
+      const result = win
+        ? await dialog.showOpenDialog(win, options)
+        : await dialog.showOpenDialog(options);
+      if (result.canceled || result.filePaths.length === 0) return null;
+      return result.filePaths[0];
+    }
+  );
+
   ipcMain.handle('dialog:pick-directory', async (_e, defaultPath?: string) => {
     const win = getMainWindow() ?? BrowserWindow.getFocusedWindow();
     const options: Electron.OpenDialogOptions = {

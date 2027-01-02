@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   CheckCircle2,
+  FolderOpen,
   Loader2,
   Plus,
   Server,
@@ -43,6 +44,11 @@ export function ConnectionModal() {
   const [password, setPassword] = useState('');
   const [timeout, setTimeoutVal] = useState('8000');
   const [ssl, setSsl] = useState(false);
+  const [sslRejectUnauthorized, setSslRejectUnauthorized] = useState(false);
+  const [sslCaPath, setSslCaPath] = useState('');
+  const [sslCertPath, setSslCertPath] = useState('');
+  const [sslKeyPath, setSslKeyPath] = useState('');
+  const [sslKeyPassphrase, setSslKeyPassphrase] = useState('');
 
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -66,6 +72,11 @@ export function ConnectionModal() {
         setPassword(editingConnection.password || '');
         setTimeoutVal(String(editingConnection.connectTimeout || 8000));
         setSsl(Boolean(editingConnection.ssl));
+        setSslRejectUnauthorized(Boolean(editingConnection.sslRejectUnauthorized));
+        setSslCaPath(editingConnection.sslCaPath || '');
+        setSslCertPath(editingConnection.sslCertPath || '');
+        setSslKeyPath(editingConnection.sslKeyPath || '');
+        setSslKeyPassphrase(editingConnection.sslKeyPassphrase || '');
       } else {
         setName('');
         setNodes([{ id: makeNodeId(), host: '127.0.0.1', port: '9042' }]);
@@ -74,6 +85,11 @@ export function ConnectionModal() {
         setPassword('');
         setTimeoutVal('8000');
         setSsl(false);
+        setSslRejectUnauthorized(false);
+        setSslCaPath('');
+        setSslCertPath('');
+        setSslKeyPath('');
+        setSslKeyPassphrase('');
       }
       setTestResult(null);
     }
@@ -95,6 +111,11 @@ export function ConnectionModal() {
       password: password || undefined,
       connectTimeout: Number(timeout) || 8000,
       ssl,
+      sslRejectUnauthorized: ssl ? sslRejectUnauthorized : false,
+      sslCaPath: ssl ? sslCaPath.trim() || undefined : undefined,
+      sslCertPath: ssl ? sslCertPath.trim() || undefined : undefined,
+      sslKeyPath: ssl ? sslKeyPath.trim() || undefined : undefined,
+      sslKeyPassphrase: ssl ? sslKeyPassphrase || undefined : undefined,
   });
 
   const handleAddNode = () => {
@@ -110,9 +131,32 @@ export function ConnectionModal() {
     setNodes((prev) => (prev.length > 1 ? prev.filter((n) => n.id !== id) : prev));
   };
 
+  const handlePickCertFile = async (
+    title: string,
+    extensions: string[],
+    onPicked: (filePath: string) => void
+  ) => {
+    if (!window.labrador?.pickFile) return;
+    const filePath = await window.labrador.pickFile({ title, extensions });
+    if (filePath) {
+      onPicked(filePath);
+    }
+  };
+
+  const hasInvalidCertPair = () => {
+    if (!ssl) return false;
+    const hasCert = Boolean(sslCertPath.trim());
+    const hasKey = Boolean(sslKeyPath.trim());
+    return (hasCert && !hasKey) || (!hasCert && hasKey);
+  };
+
   const handleTest = async () => {
     if (getValidNodes().length === 0 || !datacenter.trim()) {
       toast('warning', t('connection.validationRequired'));
+      return;
+    }
+    if (hasInvalidCertPair()) {
+      toast('warning', t('connection.sslCertPairRequired'));
       return;
     }
     setTesting(true);
@@ -140,6 +184,10 @@ export function ConnectionModal() {
   const handleSave = async (connectAfter: boolean) => {
     if (!name.trim() || getValidNodes().length === 0 || !datacenter.trim()) {
       toast('warning', t('connection.validationRequired'));
+      return;
+    }
+    if (hasInvalidCertPair()) {
+      toast('warning', t('connection.sslCertPairRequired'));
       return;
     }
     setSaving(true);
@@ -328,18 +376,178 @@ export function ConnectionModal() {
                 </div>
               </div>
 
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-line bg-surface-muted/60 px-3.5 py-2.5">
-                <span className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
-                  <ShieldCheck className="h-4 w-4 text-brand" />
-                  {t('connection.ssl')}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={ssl}
-                  onChange={(e) => setSsl(e.target.checked)}
-                  className="h-4 w-4 rounded accent-[var(--brand-primary)]"
-                />
-              </label>
+              <div className="overflow-hidden rounded-xl border border-line bg-surface-muted/60">
+                <label className="flex cursor-pointer items-center justify-between px-3.5 py-2.5">
+                  <span className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
+                    <ShieldCheck className="h-4 w-4 text-brand" />
+                    {t('connection.ssl')}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={ssl}
+                    onChange={(e) => setSsl(e.target.checked)}
+                    className="h-4 w-4 rounded accent-[var(--brand-primary)]"
+                  />
+                </label>
+
+                {ssl && (
+                  <div className="space-y-3 border-t border-line bg-surface/50 px-3.5 py-3">
+                    <label className="flex cursor-pointer items-center justify-between gap-2">
+                      <div>
+                        <span className="block text-xs font-medium text-ink-secondary">
+                          {t('connection.sslRejectUnauthorized')}
+                        </span>
+                        <span className="block text-[10px] text-ink-muted">
+                          {t('connection.sslRejectUnauthorizedHint')}
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={sslRejectUnauthorized}
+                        onChange={(e) => setSslRejectUnauthorized(e.target.checked)}
+                        className="h-4 w-4 shrink-0 rounded accent-[var(--brand-primary)]"
+                      />
+                    </label>
+
+                    {/* CA Certificate */}
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-ink-secondary">
+                        {t('connection.sslCaPath')}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={sslCaPath}
+                          onChange={(e) => setSslCaPath(e.target.value)}
+                          placeholder={t('connection.sslCaPathPlaceholder')}
+                          className="min-w-0 flex-1 rounded-xl border border-line bg-surface-muted px-2.5 py-1.5 font-mono text-[11px] text-ink placeholder:text-ink-muted transition-colors focus:border-brand focus:bg-surface focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePickCertFile(
+                              t('connection.sslCaPath'),
+                              ['pem', 'crt', 'cer', 'ca-bundle'],
+                              (filePath) => {
+                                setSslCaPath(filePath);
+                                setSslRejectUnauthorized(true);
+                              }
+                            )
+                          }
+                          className="flex shrink-0 items-center gap-1 rounded-xl border border-line bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary transition-colors hover:border-brand-border hover:text-brand"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          <span>{t('connection.sslBrowse')}</span>
+                        </button>
+                        {sslCaPath && (
+                          <button
+                            type="button"
+                            onClick={() => setSslCaPath('')}
+                            title={t('connection.sslClear')}
+                            className="shrink-0 rounded-lg p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Client Certificate (mTLS) */}
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-ink-secondary">
+                        {t('connection.sslCertPath')}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={sslCertPath}
+                          onChange={(e) => setSslCertPath(e.target.value)}
+                          placeholder={t('connection.sslCertPathPlaceholder')}
+                          className="min-w-0 flex-1 rounded-xl border border-line bg-surface-muted px-2.5 py-1.5 font-mono text-[11px] text-ink placeholder:text-ink-muted transition-colors focus:border-brand focus:bg-surface focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePickCertFile(
+                              t('connection.sslCertPath'),
+                              ['pem', 'crt', 'cer'],
+                              (filePath) => setSslCertPath(filePath)
+                            )
+                          }
+                          className="flex shrink-0 items-center gap-1 rounded-xl border border-line bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary transition-colors hover:border-brand-border hover:text-brand"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          <span>{t('connection.sslBrowse')}</span>
+                        </button>
+                        {sslCertPath && (
+                          <button
+                            type="button"
+                            onClick={() => setSslCertPath('')}
+                            title={t('connection.sslClear')}
+                            className="shrink-0 rounded-lg p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Client Private Key (mTLS) */}
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-ink-secondary">
+                        {t('connection.sslKeyPath')}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={sslKeyPath}
+                          onChange={(e) => setSslKeyPath(e.target.value)}
+                          placeholder={t('connection.sslKeyPathPlaceholder')}
+                          className="min-w-0 flex-1 rounded-xl border border-line bg-surface-muted px-2.5 py-1.5 font-mono text-[11px] text-ink placeholder:text-ink-muted transition-colors focus:border-brand focus:bg-surface focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePickCertFile(
+                              t('connection.sslKeyPath'),
+                              ['key', 'pem'],
+                              (filePath) => setSslKeyPath(filePath)
+                            )
+                          }
+                          className="flex shrink-0 items-center gap-1 rounded-xl border border-line bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary transition-colors hover:border-brand-border hover:text-brand"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          <span>{t('connection.sslBrowse')}</span>
+                        </button>
+                        {sslKeyPath && (
+                          <button
+                            type="button"
+                            onClick={() => setSslKeyPath('')}
+                            title={t('connection.sslClear')}
+                            className="shrink-0 rounded-lg p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Private Key Passphrase */}
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-ink-secondary">
+                        {t('connection.sslKeyPassphrase')}
+                      </label>
+                      <input
+                        type="password"
+                        value={sslKeyPassphrase}
+                        onChange={(e) => setSslKeyPassphrase(e.target.value)}
+                        placeholder={t('connection.sslKeyPassphrasePlaceholder')}
+                        className="w-full rounded-xl border border-line bg-surface-muted px-2.5 py-1.5 text-[11px] text-ink placeholder:text-ink-muted transition-colors focus:border-brand focus:bg-surface focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {testResult && (
                 <div

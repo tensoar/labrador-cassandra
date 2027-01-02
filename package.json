@@ -1,20 +1,18 @@
 {
-  "name": "labrador-cassandra",
-  "version": "2.0.0",
-  "description": "Modern desktop client for Apache Cassandra with TypeORM/SQLite storage, visual querying, analytics, and multi-axis curve visualization.",
+  "name": "labrador-cassandra-desktop",
+  "version": "1.0.0",
+  "description": "Modern desktop client for Apache Cassandra with visual querying, analytics, and multi-axis curve visualization.",
   "main": "dist-electron/main.js",
-  "author": "Labrador Cassandra",
+  "author": "https://github.com/tensoar",
+  "homepage": "https://github.com/tensoar/labrador-cassandra-desktop",
   "license": "MIT",
   "keywords": [
     "electron",
     "cassandra",
     "cql",
-    "typeorm",
-    "sqlite",
     "desktop",
-    "client",
-    "labrador-cassandra",
-    "visualization"
+    "cassandra-client",
+    "cassandra-desktop"
   ],
   "scripts": {
     "dev": "vite",
@@ -58,8 +56,8 @@
     "zustand": "^5.0.3"
   },
   "build": {
-    "appId": "com.labrador.cassandra",
-    "productName": "Labrador Cassandra",
+    "appId": "ink.labrador.cassandra-desktop",
+    "productName": "Labrador Cassandra Desktop",
     "asar": true,
     "asarUnpack": [
       "**/*.node"

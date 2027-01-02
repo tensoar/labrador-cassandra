@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { Loader2, Play, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { useAppStore } from '../store/useAppStore';
+import {
+  DEFAULT_VISUAL_FILTER_STATE,
+  useAppStore,
+  type VisualWhereCondition,
+} from '../store/useAppStore';
 import { ResultsPanel } from './ResultsPanel';
 
-interface WhereCondition {
-  column: string;
-  operator: '=' | '>' | '<' | '>=' | '<=' | 'IN';
-  value: string;
-}
+type WhereCondition = VisualWhereCondition;
 
 const NUMERIC_TYPES = new Set([
   'int',
@@ -23,6 +23,58 @@ const NUMERIC_TYPES = new Set([
   'boolean',
 ]);
 
+const UNQUOTED_TYPES = new Set([...NUMERIC_TYPES, 'uuid', 'timeuuid', 'blob']);
+
+function splitInValues(raw: string): string[] {
+  let inner = raw.trim();
+  if (inner.startsWith('(') && inner.endsWith(')')) {
+    inner = inner.slice(1, -1).trim();
+  }
+  const items: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote) {
+        // Handle escaped doubled quote '' inside single-quoted CQL strings
+        if (inner[i + 1] === quote) {
+          current += inner[i + 1];
+          i += 1;
+        } else {
+          quote = null;
+        }
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+    } else if (ch === ',' || ch === '，') {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) items.push(trimmed);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail.length > 0) items.push(tail);
+  return items;
+}
+
+function formatCqlLiteral(raw: string, colType?: string): string {
+  const isUnquoted = Boolean(colType && UNQUOTED_TYPES.has(colType));
+  const isEpochTimestamp = colType === 'timestamp' && /^-?\d+$/.test(raw);
+  const isAlreadyQuoted =
+    (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) ||
+    (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2);
+  if (isUnquoted || isEpochTimestamp || isAlreadyQuoted) {
+    return raw;
+  }
+  return `'${raw.replace(/'/g, "''")}'`;
+}
+
 export function FilterTab() {
   const { t } = useI18n();
   const {
@@ -32,6 +84,8 @@ export function FilterTab() {
     queryResultMap,
     queryErrorMap,
     executingMap,
+    filterStateMap,
+    setVisualFilterState,
     executeQuery,
     setCqlDraft,
     toast,
@@ -41,11 +95,24 @@ export function FilterTab() {
   const isConnected = Boolean(connId && connectedMap[connId]);
   const keyspaces = useMemo(() => schemaMap[connId] || [], [schemaMap, connId]);
 
-  const [selectedKs, setSelectedKs] = useState('');
-  const [selectedTable, setSelectedTable] = useState('');
-  const [conditions, setConditions] = useState<WhereCondition[]>([]);
-  const [limit, setLimit] = useState(100);
-  const [allowFiltering, setAllowFiltering] = useState(true);
+  const filterState = filterStateMap[connId] ?? DEFAULT_VISUAL_FILTER_STATE;
+  const { selectedKs, selectedTable, conditions, limit, allowFiltering } = filterState;
+
+  const setSelectedKs = (val: string) =>
+    connId && setVisualFilterState(connId, { selectedKs: val });
+  const setSelectedTable = (val: string) =>
+    connId && setVisualFilterState(connId, { selectedTable: val });
+  const setConditions = (
+    val: WhereCondition[] | ((prev: WhereCondition[]) => WhereCondition[])
+  ) =>
+    connId &&
+    setVisualFilterState(connId, (prev) => ({
+      conditions: typeof val === 'function' ? val(prev.conditions) : val,
+    }));
+  const setLimit = (val: number) =>
+    connId && setVisualFilterState(connId, { limit: val });
+  const setAllowFiltering = (val: boolean) =>
+    connId && setVisualFilterState(connId, { allowFiltering: val });
 
   const tables = useMemo(() => {
     const ks = keyspaces.find((k) => k.name === selectedKs);
@@ -81,16 +148,14 @@ export function FilterTab() {
       .map((c) => {
         const colMeta = columns.find((col) => col.name === c.column);
         const raw = c.value.trim();
+        const colType = colMeta?.typeName;
         if (c.operator === 'IN') {
-          return `${c.column} IN (${raw})`;
+          const items = splitInValues(raw).map((item) =>
+            formatCqlLiteral(item, colType)
+          );
+          return `${c.column} IN (${items.join(', ')})`;
         }
-        const isNum = colMeta && NUMERIC_TYPES.has(colMeta.typeName);
-        const isAlreadyQuoted =
-          (raw.startsWith("'") && raw.endsWith("'")) ||
-          (raw.startsWith('"') && raw.endsWith('"'));
-        const formattedVal =
-          isNum || isAlreadyQuoted ? raw : `'${raw.replace(/'/g, "''")}'`;
-        return `${c.column} ${c.operator} ${formattedVal}`;
+        return `${c.column} ${c.operator} ${formatCqlLiteral(raw, colType)}`;
       });
 
     let cql = `SELECT * FROM ${selectedKs}.${selectedTable}`;

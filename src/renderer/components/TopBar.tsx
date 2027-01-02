@@ -1,6 +1,7 @@
 import {
   Database,
   Filter,
+  Github,
   History,
   Languages,
   LayoutDashboard,
@@ -15,7 +16,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useAppStore, type WorkspaceTab } from '../store/useAppStore';
-import { formatConnectionNodes } from '../../shared/types';
+
+const GITHUB_URL = 'https://github.com/tensoar/labrador-cassandra-desktop';
 
 export function TopBar() {
   const { t } = useI18n();
@@ -98,9 +100,6 @@ export function TopBar() {
             />
             <span className="truncate text-sm font-semibold text-ink">
               {selectedConn.name}
-            </span>
-            <span className="hidden truncate rounded-md border border-line bg-surface-muted px-2 py-0.5 font-mono text-[11px] text-ink-secondary md:inline">
-              {formatConnectionNodes(selectedConn.nodes)}
             </span>
           </div>
         ) : (
@@ -205,6 +204,16 @@ export function TopBar() {
             <Moon className="h-4 w-4" />
           )}
         </button>
+
+        <a
+          href={GITHUB_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="GitHub"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+        >
+          <Github className="h-4 w-4" />
+        </a>
 
         <button
           type="button"

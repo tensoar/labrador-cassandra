@@ -1,3 +1,5 @@
+import fs from 'fs';
+import type { ConnectionOptions as TlsConnectionOptions } from 'tls';
 import { Client, auth, types as cassandraTypes } from 'cassandra-driver';
 import dayjs from 'dayjs';
 import type {
@@ -80,6 +82,11 @@ function computeConfigSignature(config: ConnectionInput): string {
     username: config.username?.trim() || '',
     password: config.password || '',
     ssl: Boolean(config.ssl),
+    sslRejectUnauthorized: Boolean(config.sslRejectUnauthorized),
+    sslCaPath: config.sslCaPath?.trim() || '',
+    sslCertPath: config.sslCertPath?.trim() || '',
+    sslKeyPath: config.sslKeyPath?.trim() || '',
+    sslKeyPassphrase: config.sslKeyPassphrase || '',
   });
 }
 
@@ -203,9 +210,49 @@ function buildClientOptions(config: ConnectionInput) {
   }
 
   if (config.ssl) {
-    options.sslOptions = {
-      rejectUnauthorized: false,
+    const readCertFile = (filePath: string, label: string): Buffer => {
+      if (!fs.existsSync(filePath)) {
+        throw new Error(`${label} file not found: ${filePath}`);
+      }
+      try {
+        return fs.readFileSync(filePath);
+      } catch (err) {
+        throw new Error(
+          `Failed to read ${label} file (${filePath}): ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
     };
+
+    const caPath = config.sslCaPath?.trim();
+    const certPath = config.sslCertPath?.trim();
+    const keyPath = config.sslKeyPath?.trim();
+
+    if ((certPath && !keyPath) || (!certPath && keyPath)) {
+      throw new Error(
+        'Both client certificate and client private key are required for mutual TLS (mTLS)'
+      );
+    }
+
+    const sslOptions: TlsConnectionOptions = {
+      rejectUnauthorized: Boolean(config.sslRejectUnauthorized),
+    };
+
+    if (caPath) {
+      sslOptions.ca = readCertFile(caPath, 'CA certificate');
+    }
+    if (certPath) {
+      sslOptions.cert = readCertFile(certPath, 'Client certificate');
+    }
+    if (keyPath) {
+      sslOptions.key = readCertFile(keyPath, 'Client private key');
+    }
+    if (config.sslKeyPassphrase) {
+      sslOptions.passphrase = config.sslKeyPassphrase;
+    }
+
+    options.sslOptions = sslOptions;
   }
 
   return options;

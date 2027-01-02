@@ -18,6 +18,28 @@ export interface ToastMessage {
   text: string;
 }
 
+export interface VisualWhereCondition {
+  column: string;
+  operator: '=' | '>' | '<' | '>=' | '<=' | 'IN';
+  value: string;
+}
+
+export interface VisualFilterState {
+  selectedKs: string;
+  selectedTable: string;
+  conditions: VisualWhereCondition[];
+  limit: number;
+  allowFiltering: boolean;
+}
+
+export const DEFAULT_VISUAL_FILTER_STATE: VisualFilterState = {
+  selectedKs: '',
+  selectedTable: '',
+  conditions: [],
+  limit: 100,
+  allowFiltering: true,
+};
+
 export interface QueryTab {
   id: string;
   title: string;
@@ -54,6 +76,7 @@ interface AppState {
   queryTabsMap: Record<string, QueryTab[]>;
   activeQueryTabMap: Record<string, string>;
   queryTabsDirtyMap: Record<string, boolean>;
+  filterStateMap: Record<string, VisualFilterState>;
 
   settings: AppSettings;
   history: QueryHistoryItem[];
@@ -88,6 +111,12 @@ interface AppState {
   refreshSchema: (id: string, forceRefresh?: boolean) => Promise<void>;
 
   setCqlDraft: (connectionId: string, cql: string) => void;
+  setVisualFilterState: (
+    connectionId: string,
+    patch:
+      | Partial<VisualFilterState>
+      | ((prev: VisualFilterState) => Partial<VisualFilterState>)
+  ) => void;
   addQueryTab: (connectionId: string, initialCql?: string, title?: string) => string;
   closeQueryTab: (connectionId: string, tabId: string) => void;
   setActiveQueryTab: (connectionId: string, tabId: string) => void;
@@ -156,6 +185,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   queryTabsMap: {},
   activeQueryTabMap: {},
   queryTabsDirtyMap: {},
+  filterStateMap: {},
 
   settings: DEFAULT_SETTINGS,
   history: [],
@@ -351,6 +381,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({ schemaLoadingMap: { ...s.schemaLoadingMap, [id]: false } }));
     }
   },
+
+  setVisualFilterState: (connectionId, patch) =>
+    set((state) => {
+      const prev = state.filterStateMap[connectionId] ?? DEFAULT_VISUAL_FILTER_STATE;
+      const nextPatch = typeof patch === 'function' ? patch(prev) : patch;
+      return {
+        filterStateMap: {
+          ...state.filterStateMap,
+          [connectionId]: { ...prev, ...nextPatch },
+        },
+      };
+    }),
 
   setCqlDraft: (connectionId, cql) =>
     set((s) => {

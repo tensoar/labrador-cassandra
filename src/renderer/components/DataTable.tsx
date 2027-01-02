@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -22,6 +22,57 @@ interface DataTableProps {
   onSortChange: (next: SortState) => void;
 }
 
+const INDEX_COL_WIDTH = 48;
+const MIN_COL_WIDTH = 64;
+const MAX_DRAG_COL_WIDTH = 1200;
+const DEFAULT_MAX_COL_WIDTH = 280;
+
+function estimateTextWidth(text: string, charPx = 7.4, cjkPx = 12.6): number {
+  let width = 0;
+  // Cap inspection length to keep rendering fast for huge blobs
+  const len = Math.min(text.length, 120);
+  for (let i = 0; i < len; i += 1) {
+    width += text.charCodeAt(i) > 255 ? cjkPx : charPx;
+  }
+  return width;
+}
+
+function computeDefaultColWidths(
+  columns: string[],
+  rows: DataRow[]
+): Record<string, number> {
+  const sample = rows.slice(0, 100);
+  const widths: Record<string, number> = {};
+
+  for (const col of columns) {
+    // Header text + horizontal padding + sort icon gap
+    let maxW = estimateTextWidth(col, 7.6, 12.8) + 52;
+
+    if (maxW < DEFAULT_MAX_COL_WIDTH) {
+      for (const row of sample) {
+        const val = row[col];
+        const str = val === null || val === undefined ? 'NULL' : String(val);
+        // Cell text + horizontal padding
+        const cellW = estimateTextWidth(str) + 28;
+        if (cellW > maxW) {
+          maxW = cellW;
+          if (maxW >= DEFAULT_MAX_COL_WIDTH) {
+            maxW = DEFAULT_MAX_COL_WIDTH;
+            break;
+          }
+        }
+      }
+    }
+
+    widths[col] = Math.min(
+      DEFAULT_MAX_COL_WIDTH,
+      Math.max(MIN_COL_WIDTH, Math.ceil(maxW))
+    );
+  }
+
+  return widths;
+}
+
 export function DataTable({ columns, rows, sort, onSortChange }: DataTableProps) {
   const { t } = useI18n();
   const defaultPageSize = useAppStore((s) => s.settings.defaultPageSize);
@@ -36,6 +87,13 @@ export function DataTable({ columns, rows, sort, onSortChange }: DataTableProps)
     column: string;
     value: unknown;
   } | null>(null);
+  const [customWidths, setCustomWidths] = useState<Record<string, number>>({});
+  const [resizingCol, setResizingCol] = useState<string | null>(null);
+  const resizeStateRef = useRef<{
+    col: string;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
 
   useEffect(() => {
     setPageSize(defaultPageSize || 50);
@@ -43,6 +101,7 @@ export function DataTable({ columns, rows, sort, onSortChange }: DataTableProps)
 
   useEffect(() => {
     setHiddenCols([]);
+    setCustomWidths({});
     setPage(1);
   }, [columns]);
 
@@ -61,10 +120,87 @@ export function DataTable({ columns, rows, sort, onSortChange }: DataTableProps)
     [columns, hiddenCols]
   );
 
+  const defaultColWidths = useMemo(
+    () => computeDefaultColWidths(columns, rows),
+    [columns, rows]
+  );
+
+  const getColWidth = (col: string) =>
+    customWidths[col] ?? defaultColWidths[col] ?? DEFAULT_MAX_COL_WIDTH;
+
+  const totalTableWidth = useMemo(
+    () =>
+      INDEX_COL_WIDTH +
+      visibleColumns.reduce(
+        (sum, col) =>
+          sum + (customWidths[col] ?? defaultColWidths[col] ?? DEFAULT_MAX_COL_WIDTH),
+        0
+      ),
+    [visibleColumns, customWidths, defaultColWidths]
+  );
+
   const pageRows = useMemo(() => {
     const start = (page - 1) * pageSize;
     return rows.slice(start, start + pageSize);
   }, [rows, page, pageSize]);
+
+  useEffect(() => {
+    if (!resizingCol) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const state = resizeStateRef.current;
+      if (!state) return;
+      const delta = e.clientX - state.startX;
+      const nextWidth = Math.min(
+        MAX_DRAG_COL_WIDTH,
+        Math.max(MIN_COL_WIDTH, Math.round(state.startWidth + delta))
+      );
+      setCustomWidths((prev) =>
+        prev[state.col] === nextWidth ? prev : { ...prev, [state.col]: nextWidth }
+      );
+    };
+
+    const handleMouseUp = () => {
+      resizeStateRef.current = null;
+      setResizingCol(null);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [resizingCol]);
+
+  const startResize = (col: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resizeStateRef.current = {
+      col,
+      startX: e.clientX,
+      startWidth: getColWidth(col),
+    };
+    setResizingCol(col);
+  };
+
+  const resetColumnWidth = (col: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCustomWidths((prev) => {
+      if (!(col in prev)) return prev;
+      const next = { ...prev };
+      delete next[col];
+      return next;
+    });
+  };
 
   const cycleSort = (col: string) => {
     if (sort.column !== col) {
@@ -165,22 +301,37 @@ export function DataTable({ columns, rows, sort, onSortChange }: DataTableProps)
 
       {/* Scrollable Table */}
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-collapse text-left">
+        <table
+          style={{ width: totalTableWidth }}
+          className="table-fixed border-collapse text-left"
+        >
+          <colgroup>
+            <col style={{ width: INDEX_COL_WIDTH }} />
+            {visibleColumns.map((col) => (
+              <col key={col} style={{ width: getColWidth(col) }} />
+            ))}
+          </colgroup>
           <thead className="sticky top-0 z-10 bg-surface-muted/95 backdrop-blur-sm">
             <tr>
-              <th className="w-12 border-b border-r border-line px-2.5 py-2 text-center font-mono text-[11px] font-medium text-ink-muted">
+              <th
+                style={{ width: INDEX_COL_WIDTH, maxWidth: INDEX_COL_WIDTH }}
+                className="box-border border-b border-r border-line px-2.5 py-2 text-center font-mono text-[11px] font-medium text-ink-muted"
+              >
                 #
               </th>
               {visibleColumns.map((col) => {
                 const isSorted = sort.column === col && sort.direction !== null;
+                const isResizing = resizingCol === col;
+                const colW = getColWidth(col);
                 return (
                   <th
                     key={col}
+                    style={{ width: colW, maxWidth: colW }}
                     onClick={() => cycleSort(col)}
-                    className="cursor-pointer select-none whitespace-nowrap border-b border-r border-line px-3 py-2 text-xs font-semibold text-ink transition-colors hover:bg-surface-hover"
+                    className="group relative box-border cursor-pointer select-none overflow-hidden whitespace-nowrap border-b border-r border-line px-3 py-2 text-xs font-semibold text-ink transition-colors hover:bg-surface-hover"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono">{col}</span>
+                    <div className="flex min-w-0 items-center justify-between gap-2 overflow-hidden">
+                      <span className="min-w-0 truncate font-mono">{col}</span>
                       {isSorted ? (
                         sort.direction === 'asc' ? (
                           <ArrowUp className="h-3.5 w-3.5 shrink-0 text-brand" />
@@ -191,6 +342,14 @@ export function DataTable({ columns, rows, sort, onSortChange }: DataTableProps)
                         <ArrowUpDown className="h-3 w-3 shrink-0 text-ink-muted/60" />
                       )}
                     </div>
+                    <div
+                      onMouseDown={(e) => startResize(col, e)}
+                      onDoubleClick={(e) => resetColumnWidth(col, e)}
+                      onClick={(e) => e.stopPropagation()}
+                      className={`absolute bottom-0 right-0 top-0 z-20 w-1.5 cursor-col-resize transition-colors ${
+                        isResizing ? 'bg-brand' : 'hover:bg-brand/60'
+                      }`}
+                    />
                   </th>
                 );
               })}
@@ -205,7 +364,8 @@ export function DataTable({ columns, rows, sort, onSortChange }: DataTableProps)
                   className="border-b border-line/70 transition-colors odd:bg-surface even:bg-surface-muted/25 hover:bg-brand-soft/60"
                 >
                   <td
-                    className={`border-r border-line/60 px-2.5 text-center font-mono text-[11px] text-ink-muted ${
+                    style={{ width: INDEX_COL_WIDTH, maxWidth: INDEX_COL_WIDTH }}
+                    className={`box-border border-r border-line/60 px-2.5 text-center font-mono text-[11px] text-ink-muted ${
                       compact ? 'py-1' : 'py-2'
                     }`}
                   >
@@ -214,12 +374,14 @@ export function DataTable({ columns, rows, sort, onSortChange }: DataTableProps)
                   {visibleColumns.map((col) => {
                     const val = row[col];
                     const isNull = val === null || val === undefined;
+                    const colW = getColWidth(col);
                     return (
                       <td
                         key={col}
+                        style={{ width: colW, maxWidth: colW }}
                         onClick={() => setDetailCell({ column: col, value: val })}
                         title={isNull ? 'NULL' : String(val)}
-                        className={`max-w-[300px] cursor-pointer truncate border-r border-line/60 px-3 font-mono text-xs ${
+                        className={`box-border cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap border-r border-line/60 px-3 font-mono text-xs ${
                           compact ? 'py-1' : 'py-2'
                         } ${isNull ? 'italic text-ink-muted' : 'text-ink'}`}
                       >

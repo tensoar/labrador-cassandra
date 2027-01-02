@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -19,9 +19,24 @@ import {
   type ColumnFilterOperator,
   type SortState,
 } from '../utils/dataUtils';
-import { CurveChart } from './CurveChart';
+import {
+  CurveChart,
+  DEFAULT_CHART_CONFIG,
+  type ChartConfigState,
+} from './CurveChart';
 import { DataTable } from './DataTable';
 import { ExportModal } from './modals/ExportModal';
+
+function extractQueryTable(query?: string): string {
+  if (!query) return '';
+  const cleaned = query
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--.*$/gm, ' ');
+  const match = cleaned.match(
+    /\bFROM\s+("?[a-zA-Z0-9_]+"?(?:\s*\.\s*"?[a-zA-Z0-9_]+"?)?)/i
+  );
+  return match ? match[1].replace(/["\s]/g, '').toLowerCase() : '';
+}
 
 interface ResultsPanelProps {
   result: QueryResult | null;
@@ -37,13 +52,35 @@ export function ResultsPanel({ result, error, executing }: ResultsPanelProps) {
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [sort, setSort] = useState<SortState>({ column: null, direction: null });
   const [exportOpen, setExportOpen] = useState(false);
+  const [chartConfig, setChartConfig] =
+    useState<ChartConfigState>(DEFAULT_CHART_CONFIG);
+  const chartSchemaSigRef = useRef<string | null>(null);
 
-  // Reset per-query filters when a brand-new query runs
+  // Reset per-query table filters when a brand-new query runs
   useEffect(() => {
     setGlobalSearch('');
     setColumnFilters([]);
     setSort({ column: null, direction: null });
   }, [result?.executedAt]);
+
+  // Preserve curve config when switching tabs or re-running query on same table & columns;
+  // reset only when the queried table or returned columns actually change.
+  const chartSchemaSignature = useMemo(() => {
+    if (!result || !result.isSelect) return null;
+    const tableName = extractQueryTable(result.query);
+    return `${tableName}::${result.columns.join('\u0000')}`;
+  }, [result?.isSelect, result?.query, result?.columns]);
+
+  useEffect(() => {
+    if (chartSchemaSignature === null) return;
+    if (
+      chartSchemaSigRef.current !== null &&
+      chartSchemaSigRef.current !== chartSchemaSignature
+    ) {
+      setChartConfig(DEFAULT_CHART_CONFIG);
+    }
+    chartSchemaSigRef.current = chartSchemaSignature;
+  }, [chartSchemaSignature]);
 
   const columns = result?.columns || [];
   const rawRows = result?.rows || [];
@@ -333,7 +370,12 @@ export function ResultsPanel({ result, error, executing }: ResultsPanelProps) {
             onSortChange={setSort}
           />
         ) : (
-          <CurveChart columns={columns} rows={filteredRows} />
+          <CurveChart
+            columns={columns}
+            rows={filteredRows}
+            config={chartConfig}
+            onConfigChange={setChartConfig}
+          />
         )}
       </div>
 

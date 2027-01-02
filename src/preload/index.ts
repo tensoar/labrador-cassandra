@@ -49,6 +49,8 @@ const api: LabradorAPI = {
     ipcRenderer.invoke('file:save-export', req),
   pickDirectory: (defaultPath?: string) =>
     ipcRenderer.invoke('dialog:pick-directory', defaultPath),
+  pickFile: (options?: { title?: string; extensions?: string[]; defaultPath?: string }) =>
+    ipcRenderer.invoke('dialog:pick-file', options),
   getDefaultCqlTabsDir: () => ipcRenderer.invoke('cql-tabs:default-dir'),
   saveCqlTabs: (
     connectionId: string,
