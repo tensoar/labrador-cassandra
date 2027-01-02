@@ -6,6 +6,8 @@ const api = {
   deleteConnection: (id) => electron.ipcRenderer.invoke("connections:delete", id),
   testConnection: (input) => electron.ipcRenderer.invoke("cassandra:test", input),
   connect: (id) => electron.ipcRenderer.invoke("cassandra:connect", id),
+  refreshOverview: (id) => electron.ipcRenderer.invoke("cassandra:refresh-overview", id),
+  getSizeEstimates: (id, keyspace) => electron.ipcRenderer.invoke("cassandra:size-estimates", id, keyspace),
   disconnect: (id) => electron.ipcRenderer.invoke("cassandra:disconnect", id),
   ping: (id) => electron.ipcRenderer.invoke("cassandra:ping", id),
   getSchemaTree: (id, forceRefresh = false) => electron.ipcRenderer.invoke("cassandra:schema", id, forceRefresh),

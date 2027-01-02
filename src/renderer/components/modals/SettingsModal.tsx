@@ -337,6 +337,28 @@ export function SettingsModal() {
                   </p>
                 </div>
 
+                {/* Auto-load size_estimates toggle */}
+                <div className="mt-3 rounded-xl border border-line bg-surface-muted/40 p-3">
+                  <label className="flex cursor-pointer items-center justify-between gap-3 text-xs text-ink-secondary">
+                    <span className="font-medium">
+                      {t('settings.loadSizeEstimatesOnConnect')}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={settings.loadSizeEstimatesOnConnect !== false}
+                      onChange={(e) =>
+                        void updateSettings({
+                          loadSizeEstimatesOnConnect: e.target.checked,
+                        })
+                      }
+                      className="h-4 w-4 shrink-0 rounded accent-[var(--brand-primary)]"
+                    />
+                  </label>
+                  <p className="mt-1.5 text-[10px] text-ink-muted">
+                    {t('settings.loadSizeEstimatesOnConnectHint')}
+                  </p>
+                </div>
+
                 {/* CQL Tabs Save Directory */}
                 <div className="mt-3 rounded-xl border border-line bg-surface-muted/40 p-3">
                   <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-ink-secondary">

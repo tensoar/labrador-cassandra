@@ -91,3 +91,5 @@ cd labrador-cassandra-desktop
 ![3](./img/3-en.png)
 
 ![4](./img/4-en.png)
+
+![5](./img/5-en.png)

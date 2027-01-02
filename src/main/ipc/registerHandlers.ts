@@ -40,6 +40,12 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     CassandraManager.disconnect(id)
   );
   ipcMain.handle('cassandra:ping', (_e, id: string) => CassandraManager.ping(id));
+  ipcMain.handle('cassandra:refresh-overview', (_e, id: string) =>
+    CassandraManager.refreshOverview(id)
+  );
+  ipcMain.handle('cassandra:size-estimates', (_e, id: string, keyspace: string) =>
+    CassandraManager.getSizeEstimates(id, keyspace)
+  );
   ipcMain.handle('cassandra:schema', (_e, id: string, forceRefresh = false) =>
     CassandraManager.getSchemaTree(id, forceRefresh)
   );

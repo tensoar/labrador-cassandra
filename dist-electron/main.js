@@ -6,11 +6,484 @@ require("reflect-metadata");
 const path = require("path");
 const electron = require("electron");
 const fs = require("fs");
-const cassandraDriver = require("cassandra-driver");
-const dayjs = require("dayjs");
 const crypto = require("crypto");
 const os = require("os");
 const typeorm = require("typeorm");
+const cassandraDriver = require("cassandra-driver");
+const dayjs = require("dayjs");
+const ConnectionSchema = new typeorm.EntitySchema({
+  name: "Connection",
+  tableName: "connections",
+  columns: {
+    id: {
+      type: String,
+      primary: true
+    },
+    name: {
+      type: String,
+      length: 255,
+      nullable: false
+    },
+    datacenter: {
+      type: String,
+      length: 255,
+      default: "datacenter1"
+    },
+    username: {
+      type: String,
+      length: 255,
+      nullable: true
+    },
+    password: {
+      type: String,
+      length: 512,
+      nullable: true
+    },
+    ssl: {
+      type: "boolean",
+      default: false
+    },
+    sslRejectUnauthorized: {
+      type: "boolean",
+      default: false
+    },
+    sslCaPath: {
+      type: "text",
+      nullable: true
+    },
+    sslCertPath: {
+      type: "text",
+      nullable: true
+    },
+    sslKeyPath: {
+      type: "text",
+      nullable: true
+    },
+    sslKeyPassphrase: {
+      type: String,
+      length: 512,
+      nullable: true
+    },
+    connectTimeout: {
+      type: "integer",
+      default: 8e3
+    },
+    colorTag: {
+      type: String,
+      length: 32,
+      nullable: true
+    },
+    isFavorite: {
+      type: "boolean",
+      default: false
+    },
+    lastConnectedAt: {
+      type: "bigint",
+      nullable: true
+    },
+    createdAt: {
+      type: "bigint",
+      nullable: false
+    },
+    updatedAt: {
+      type: "bigint",
+      nullable: false
+    }
+  },
+  relations: {
+    nodes: {
+      type: "one-to-many",
+      target: "ConnectionNode",
+      inverseSide: "connection",
+      cascade: ["insert", "update", "remove"]
+    }
+  },
+  indices: [
+    { name: "idx_connections_updated_at", columns: ["updatedAt"] },
+    { name: "idx_connections_favorite", columns: ["isFavorite"] }
+  ]
+});
+const ConnectionNodeSchema = new typeorm.EntitySchema({
+  name: "ConnectionNode",
+  tableName: "connection_nodes",
+  columns: {
+    id: {
+      type: String,
+      primary: true
+    },
+    connectionId: {
+      type: String,
+      length: 64,
+      nullable: false
+    },
+    host: {
+      type: String,
+      length: 255,
+      nullable: false
+    },
+    port: {
+      type: "integer",
+      nullable: false
+    },
+    sortOrder: {
+      type: "integer",
+      default: 0
+    }
+  },
+  relations: {
+    connection: {
+      type: "many-to-one",
+      target: "Connection",
+      inverseSide: "nodes",
+      joinColumn: { name: "connectionId", referencedColumnName: "id" },
+      onDelete: "CASCADE"
+    }
+  },
+  indices: [
+    { name: "idx_connection_nodes_conn_id", columns: ["connectionId"] }
+  ]
+});
+const AppSettingSchema = new typeorm.EntitySchema({
+  name: "AppSetting",
+  tableName: "app_settings",
+  columns: {
+    key: {
+      type: String,
+      primary: true,
+      length: 128
+    },
+    value: {
+      type: "text",
+      nullable: false
+    },
+    updatedAt: {
+      type: "bigint",
+      nullable: false
+    }
+  }
+});
+const QueryHistorySchema = new typeorm.EntitySchema({
+  name: "QueryHistory",
+  tableName: "query_history",
+  columns: {
+    id: {
+      type: String,
+      primary: true
+    },
+    connectionId: {
+      type: String,
+      length: 64,
+      nullable: false
+    },
+    connectionName: {
+      type: String,
+      length: 255,
+      nullable: false
+    },
+    cql: {
+      type: "text",
+      nullable: false
+    },
+    durationMs: {
+      type: "integer",
+      default: 0
+    },
+    rowCount: {
+      type: "integer",
+      default: 0
+    },
+    status: {
+      type: String,
+      length: 16,
+      default: "success"
+    },
+    errorMessage: {
+      type: "text",
+      nullable: true
+    },
+    executedAt: {
+      type: "bigint",
+      nullable: false
+    }
+  },
+  indices: [
+    { name: "idx_history_executed_at", columns: ["executedAt"] },
+    { name: "idx_history_connection_id", columns: ["connectionId"] }
+  ]
+});
+const ALL_ENTITY_SCHEMAS = [
+  ConnectionSchema,
+  ConnectionNodeSchema,
+  AppSettingSchema,
+  QueryHistorySchema
+];
+const DEFAULT_MAX_HISTORY_PER_CONNECTION = 2e3;
+function sanitizeMaxHistory(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_MAX_HISTORY_PER_CONNECTION;
+  return Math.min(2e4, Math.max(50, Math.round(num)));
+}
+const DEFAULT_SETTINGS = {
+  themeMode: "light",
+  locale: "zh-CN",
+  brandPresetId: "teal",
+  defaultPageSize: 50,
+  editorFontSize: 14,
+  maxHistoryPerConnection: DEFAULT_MAX_HISTORY_PER_CONNECTION,
+  loadSizeEstimatesOnConnect: true
+};
+function resolveDatabasePath() {
+  var _a;
+  const dir = ((_a = electron.app) == null ? void 0 : _a.isReady()) ? path.join(electron.app.getPath("userData"), "storage") : path.join(os.homedir(), ".labrador-cassandra");
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return path.join(dir, "labrador.sqlite");
+}
+function toConnectionConfig(record, nodeRecords = []) {
+  const ordered = [...nodeRecords].sort((a, b) => a.sortOrder - b.sortOrder);
+  return {
+    id: record.id,
+    name: record.name,
+    nodes: ordered.map((n) => ({
+      host: n.host,
+      port: Number(n.port)
+    })),
+    datacenter: record.datacenter,
+    username: record.username || void 0,
+    password: record.password || void 0,
+    ssl: Boolean(record.ssl),
+    sslRejectUnauthorized: Boolean(record.sslRejectUnauthorized),
+    sslCaPath: record.sslCaPath || void 0,
+    sslCertPath: record.sslCertPath || void 0,
+    sslKeyPath: record.sslKeyPath || void 0,
+    sslKeyPassphrase: record.sslKeyPassphrase || void 0,
+    connectTimeout: Number(record.connectTimeout) || 8e3,
+    colorTag: record.colorTag || void 0,
+    isFavorite: Boolean(record.isFavorite),
+    lastConnectedAt: record.lastConnectedAt ? Number(record.lastConnectedAt) : null,
+    createdAt: Number(record.createdAt),
+    updatedAt: Number(record.updatedAt)
+  };
+}
+function toHistoryItem(record) {
+  return {
+    id: record.id,
+    connectionId: record.connectionId,
+    connectionName: record.connectionName,
+    cql: record.cql,
+    durationMs: Number(record.durationMs) || 0,
+    rowCount: Number(record.rowCount) || 0,
+    status: record.status,
+    errorMessage: record.errorMessage || void 0,
+    executedAt: Number(record.executedAt)
+  };
+}
+class DatabaseService {
+  static async init() {
+    var _a;
+    if ((_a = this.dataSource) == null ? void 0 : _a.isInitialized) {
+      return this.dataSource;
+    }
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+    this.initPromise = (async () => {
+      const dbPath = resolveDatabasePath();
+      const ds = new typeorm.DataSource({
+        type: "better-sqlite3",
+        database: dbPath,
+        entities: ALL_ENTITY_SCHEMAS,
+        synchronize: true,
+        logging: false
+      });
+      await ds.initialize();
+      await ds.query("PRAGMA journal_mode = WAL;");
+      await ds.query("PRAGMA synchronous = NORMAL;");
+      await ds.query("PRAGMA foreign_keys = ON;");
+      this.dataSource = ds;
+      return ds;
+    })();
+    try {
+      return await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+  }
+  static async destroy() {
+    var _a;
+    if ((_a = this.dataSource) == null ? void 0 : _a.isInitialized) {
+      await this.dataSource.destroy();
+      this.dataSource = null;
+    }
+  }
+  static async connRepo() {
+    const ds = await this.init();
+    return ds.getRepository(ConnectionSchema);
+  }
+  static async settingRepo() {
+    const ds = await this.init();
+    return ds.getRepository(AppSettingSchema);
+  }
+  static async historyRepo() {
+    const ds = await this.init();
+    return ds.getRepository(QueryHistorySchema);
+  }
+  // --- Connections CRUD ---
+  static async listConnections() {
+    const repo = await this.connRepo();
+    const rows = await repo.find({
+      relations: ["nodes"],
+      order: { isFavorite: "DESC", lastConnectedAt: "DESC", updatedAt: "DESC" }
+    });
+    return rows.map((row) => toConnectionConfig(row, row.nodes || []));
+  }
+  static async getConnection(id) {
+    const repo = await this.connRepo();
+    const row = await repo.findOne({
+      where: { id },
+      relations: ["nodes"]
+    });
+    return row ? toConnectionConfig(row, row.nodes || []) : null;
+  }
+  static async saveConnection(input, id) {
+    const ds = await this.init();
+    const now = Date.now();
+    const sanitizedNodes = (input.nodes || []).map((n) => ({
+      host: n.host.trim(),
+      port: Math.min(65535, Math.max(1, Number(n.port)))
+    })).filter((n) => n.host.length > 0 && Number.isFinite(n.port));
+    if (sanitizedNodes.length === 0) {
+      throw new Error("At least one valid cluster node (host and port) is required");
+    }
+    return ds.transaction(async (manager) => {
+      var _a, _b, _c, _d;
+      const connRepo = manager.getRepository(ConnectionSchema);
+      const nodeRepo = manager.getRepository(ConnectionNodeSchema);
+      const existing = id ? await connRepo.findOneBy({ id }) : null;
+      const connId = (existing == null ? void 0 : existing.id) || id || crypto.randomUUID();
+      const record = {
+        id: connId,
+        name: input.name.trim(),
+        datacenter: input.datacenter.trim() || "datacenter1",
+        username: ((_a = input.username) == null ? void 0 : _a.trim()) || null,
+        password: input.password ?? null,
+        ssl: Boolean(input.ssl),
+        sslRejectUnauthorized: Boolean(input.sslRejectUnauthorized),
+        sslCaPath: ((_b = input.sslCaPath) == null ? void 0 : _b.trim()) || null,
+        sslCertPath: ((_c = input.sslCertPath) == null ? void 0 : _c.trim()) || null,
+        sslKeyPath: ((_d = input.sslKeyPath) == null ? void 0 : _d.trim()) || null,
+        sslKeyPassphrase: input.sslKeyPassphrase || null,
+        connectTimeout: Number(input.connectTimeout) || 8e3,
+        colorTag: input.colorTag || null,
+        isFavorite: Boolean(input.isFavorite ?? (existing == null ? void 0 : existing.isFavorite) ?? false),
+        lastConnectedAt: (existing == null ? void 0 : existing.lastConnectedAt) ?? null,
+        createdAt: (existing == null ? void 0 : existing.createdAt) ?? now,
+        updatedAt: now
+      };
+      const saved = await connRepo.save(record);
+      await nodeRepo.delete({ connectionId: connId });
+      const nodeRecords = sanitizedNodes.map((n, idx) => ({
+        id: crypto.randomUUID(),
+        connectionId: connId,
+        host: n.host,
+        port: n.port,
+        sortOrder: idx
+      }));
+      await nodeRepo.insert(nodeRecords);
+      return toConnectionConfig(saved, nodeRecords);
+    });
+  }
+  static async markConnectionActive(id) {
+    const repo = await this.connRepo();
+    await repo.update({ id }, { lastConnectedAt: Date.now() });
+  }
+  static async deleteConnection(id) {
+    const repo = await this.connRepo();
+    const res = await repo.delete({ id });
+    return (res.affected ?? 0) > 0;
+  }
+  // --- App Settings (Key-Value JSON rows) ---
+  static async getSettings() {
+    const repo = await this.settingRepo();
+    const rows = await repo.find();
+    const result = { ...DEFAULT_SETTINGS };
+    for (const row of rows) {
+      try {
+        result[row.key] = JSON.parse(row.value);
+      } catch {
+      }
+    }
+    return result;
+  }
+  static async saveSettings(patch) {
+    const ds = await this.init();
+    const now = Date.now();
+    await ds.transaction(async (manager) => {
+      const repo = manager.getRepository(AppSettingSchema);
+      const entries = Object.entries(patch).filter(([, v]) => v !== void 0);
+      for (const [key, value] of entries) {
+        await repo.save({
+          key,
+          value: JSON.stringify(value),
+          updatedAt: now
+        });
+      }
+    });
+    return this.getSettings();
+  }
+  // --- Query History (auto-pruned per connection inside transaction) ---
+  static async listHistory(limitPerConnection) {
+    const repo = await this.historyRepo();
+    const settings = await this.getSettings();
+    const maxPerConn = sanitizeMaxHistory(
+      limitPerConnection ?? settings.maxHistoryPerConnection
+    );
+    const rows = await repo.find({
+      order: { executedAt: "DESC" }
+    });
+    const perConnCount = /* @__PURE__ */ new Map();
+    const kept = [];
+    for (const row of rows) {
+      const count = perConnCount.get(row.connectionId) ?? 0;
+      if (count >= maxPerConn) continue;
+      perConnCount.set(row.connectionId, count + 1);
+      kept.push(row);
+    }
+    return kept.map(toHistoryItem);
+  }
+  static async addHistory(item) {
+    const ds = await this.init();
+    const settings = await this.getSettings();
+    const maxPerConn = sanitizeMaxHistory(settings.maxHistoryPerConnection);
+    await ds.transaction(async (manager) => {
+      const repo = manager.getRepository(QueryHistorySchema);
+      await repo.insert({
+        id: crypto.randomUUID(),
+        connectionId: item.connectionId,
+        connectionName: item.connectionName,
+        cql: item.cql,
+        durationMs: Math.max(0, Math.round(item.durationMs)),
+        rowCount: Math.max(0, Math.round(item.rowCount)),
+        status: item.status,
+        errorMessage: item.errorMessage ?? null,
+        executedAt: item.executedAt || Date.now()
+      });
+      const stale = await repo.createQueryBuilder("h").select("h.id").where("h.connectionId = :connectionId", { connectionId: item.connectionId }).orderBy("h.executedAt", "DESC").skip(maxPerConn).take(5e3).getMany();
+      if (stale.length > 0) {
+        await repo.delete(stale.map((r) => r.id));
+      }
+    });
+    return this.listHistory(maxPerConn);
+  }
+  static async clearHistory() {
+    const repo = await this.historyRepo();
+    await repo.clear();
+    return true;
+  }
+}
+__publicField(DatabaseService, "dataSource", null);
+__publicField(DatabaseService, "initPromise", null);
 const SCHEMA_CACHE_TTL_MS = 5 * 60 * 1e3;
 const METADATA_CONCURRENCY = 8;
 const TYPE_CODE_MAP = {
@@ -224,31 +697,225 @@ async function mapWithConcurrency(items, concurrency, fn) {
 }
 class CassandraManager {
   static async buildOverview(client, config, latencyMs) {
-    var _a;
     let clusterName = config.name;
+    let cqlVersion;
+    let nativeProtocolVersion;
+    let partitioner;
+    let localSchemaVersion;
+    let localHostId;
+    let localTokenCount = 0;
     try {
-      const localRes = await client.execute("SELECT cluster_name FROM system.local");
-      const name = (_a = localRes.first()) == null ? void 0 : _a.get("cluster_name");
-      if (name) clusterName = String(name);
+      const localRes = await client.execute(
+        "SELECT cluster_name, cql_version, native_protocol_version, partitioner, schema_version, host_id, tokens FROM system.local"
+      );
+      const row = localRes.first();
+      if (row) {
+        if (row.get("cluster_name")) clusterName = String(row.get("cluster_name"));
+        if (row.get("cql_version")) cqlVersion = String(row.get("cql_version"));
+        if (row.get("native_protocol_version") !== null && row.get("native_protocol_version") !== void 0) {
+          nativeProtocolVersion = `v${String(row.get("native_protocol_version"))}`;
+        }
+        if (row.get("partitioner")) {
+          const rawPart = String(row.get("partitioner"));
+          partitioner = rawPart.split(".").pop() || rawPart;
+        }
+        if (row.get("schema_version")) {
+          localSchemaVersion = String(row.get("schema_version"));
+        }
+        if (row.get("host_id")) {
+          localHostId = String(row.get("host_id"));
+        }
+        const tokens = row.get("tokens");
+        if (Array.isArray(tokens)) {
+          localTokenCount = tokens.length;
+        } else if (tokens && typeof tokens.size === "number") {
+          localTokenCount = tokens.size;
+        }
+      }
     } catch {
     }
-    const hosts = client.hosts.values().map((host) => ({
-      address: host.address,
-      datacenter: host.datacenter || config.datacenter,
-      rack: host.rack || "-",
-      cassandraVersion: host.cassandraVersion || "-",
-      isUp: host.isUp()
-    }));
+    const peerByHostId = /* @__PURE__ */ new Map();
+    const peerByAddr = /* @__PURE__ */ new Map();
+    const readPeers = async (query) => {
+      const res = await client.execute(query);
+      for (const r of res.rows) {
+        const hostId = r.get("host_id") ? String(r.get("host_id")) : void 0;
+        const schemaVer = r.get("schema_version") ? String(r.get("schema_version")) : void 0;
+        const tokens = r.get("tokens");
+        const tokenCount = Array.isArray(tokens) ? tokens.length : tokens && typeof tokens.size === "number" ? tokens.size : void 0;
+        if (hostId) {
+          peerByHostId.set(hostId, { schemaVersion: schemaVer, tokenCount });
+        }
+        const peerAddr = r.get("peer") ? String(r.get("peer")) : void 0;
+        if (peerAddr) {
+          peerByAddr.set(peerAddr, { hostId, schemaVersion: schemaVer, tokenCount });
+        }
+      }
+    };
+    try {
+      await readPeers(
+        "SELECT peer, host_id, schema_version, tokens FROM system.peers_v2"
+      );
+    } catch {
+      try {
+        await readPeers(
+          "SELECT peer, host_id, schema_version, tokens FROM system.peers"
+        );
+      } catch {
+      }
+    }
+    const connectedHost = client.getState().getConnectedHosts()[0];
+    const coordinatorAddress = connectedHost == null ? void 0 : connectedHost.address;
+    let schemaConsistent = true;
+    const hosts = client.hosts.values().map((host) => {
+      const ipOnly = host.address.split(":")[0];
+      const hostId = host.hostId ? String(host.hostId) : void 0;
+      const isLocalMatch = localHostId && hostId === localHostId || coordinatorAddress && host.address === coordinatorAddress;
+      const peerInfo = (hostId ? peerByHostId.get(hostId) : void 0) || peerByAddr.get(ipOnly) || peerByAddr.get(host.address);
+      const schemaVersion = isLocalMatch ? localSchemaVersion : peerInfo == null ? void 0 : peerInfo.schemaVersion;
+      const tokenCount = isLocalMatch ? localTokenCount : peerInfo == null ? void 0 : peerInfo.tokenCount;
+      const schemaMismatch = Boolean(
+        localSchemaVersion && schemaVersion && schemaVersion !== localSchemaVersion
+      );
+      if (schemaMismatch) schemaConsistent = false;
+      return {
+        address: host.address,
+        datacenter: host.datacenter || config.datacenter,
+        rack: host.rack || "-",
+        cassandraVersion: host.cassandraVersion || "-",
+        isUp: host.isUp(),
+        hostId: hostId || (peerInfo == null ? void 0 : peerInfo.hostId),
+        schemaVersion,
+        tokenCount,
+        schemaMismatch
+      };
+    });
+    const ksNames = Object.keys(client.metadata.keyspaces || {});
+    let userKeyspaceCount = 0;
+    let systemKeyspaceCount = 0;
+    const replicationRisks = [];
+    for (const ksName of ksNames) {
+      if (SYSTEM_KEYSPACES.has(ksName)) {
+        systemKeyspaceCount += 1;
+        continue;
+      }
+      userKeyspaceCount += 1;
+      const ksMeta = client.metadata.keyspaces[ksName];
+      const stratRaw = String((ksMeta == null ? void 0 : ksMeta.strategy) || "");
+      const stratShort = stratRaw.split(".").pop() || stratRaw || "Unknown";
+      const opts = (ksMeta == null ? void 0 : ksMeta.strategyOptions) || {};
+      if (stratShort === "SimpleStrategy") {
+        const rf = String(opts.replication_factor ?? "?");
+        replicationRisks.push({
+          keyspace: ksName,
+          strategy: stratShort,
+          detail: `RF=${rf}`,
+          level: rf === "1" ? "warning" : "info"
+        });
+      } else if (stratShort === "NetworkTopologyStrategy") {
+        const lowRfDcs = Object.entries(opts).filter(([k, v]) => k !== "class" && String(v) === "1").map(([k]) => `${k}=1`);
+        if (lowRfDcs.length > 0) {
+          replicationRisks.push({
+            keyspace: ksName,
+            strategy: stratShort,
+            detail: lowRfDcs.join(", "),
+            level: "warning"
+          });
+        }
+      }
+    }
+    const safeCount = async (query) => {
+      try {
+        const r = await client.execute(query);
+        return r.rowLength || 0;
+      } catch {
+        return 0;
+      }
+    };
+    const [tableCount, viewCount, indexCount, typeCount] = await Promise.all([
+      safeCount("SELECT table_name FROM system_schema.tables"),
+      safeCount("SELECT view_name FROM system_schema.views"),
+      safeCount("SELECT index_name FROM system_schema.indexes"),
+      safeCount("SELECT type_name FROM system_schema.types")
+    ]);
+    const schemaSummary = {
+      userKeyspaceCount,
+      systemKeyspaceCount,
+      tableCount,
+      viewCount,
+      indexCount,
+      typeCount,
+      replicationRisks
+    };
     return {
       connectionId: config.id,
       clusterName,
       datacenter: config.datacenter,
-      keyspaceCount: Object.keys(client.metadata.keyspaces || {}).length,
+      keyspaceCount: ksNames.length,
       hostCount: hosts.length,
       hosts,
       connectedAt: Date.now(),
-      latencyMs
+      latencyMs,
+      cqlVersion,
+      nativeProtocolVersion,
+      partitioner,
+      schemaVersion: localSchemaVersion,
+      schemaConsistent,
+      coordinatorAddress,
+      sslEnabled: Boolean(config.ssl),
+      sslMtls: Boolean(config.ssl && config.sslCertPath && config.sslKeyPath),
+      schemaSummary
     };
+  }
+  static async refreshOverview(connectionId) {
+    const session = this.requireSession(connectionId);
+    const config = await DatabaseService.getConnection(connectionId) ?? {
+      id: connectionId,
+      name: session.overview.clusterName,
+      nodes: [],
+      datacenter: session.overview.datacenter,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    const pingRes = await this.ping(connectionId);
+    const overview = await this.buildOverview(
+      session.client,
+      config,
+      pingRes.latencyMs ?? session.overview.latencyMs
+    );
+    session.overview = overview;
+    return overview;
+  }
+  static async getSizeEstimates(connectionId, keyspace) {
+    const session = this.requireSession(connectionId);
+    const res = await session.client.execute(
+      "SELECT keyspace_name, table_name, partitions_count, mean_partition_size FROM system.size_estimates WHERE keyspace_name = ?",
+      [keyspace],
+      { prepare: true }
+    );
+    const agg = /* @__PURE__ */ new Map();
+    for (const row of res.rows) {
+      const table = String(row.get("table_name"));
+      const partCount = Number(row.get("partitions_count") ?? 0) || 0;
+      const meanSize = Number(row.get("mean_partition_size") ?? 0) || 0;
+      const cur = agg.get(table) ?? {
+        rangeCount: 0,
+        partitionsCount: 0,
+        totalBytes: 0
+      };
+      cur.rangeCount += 1;
+      cur.partitionsCount += partCount;
+      cur.totalBytes += partCount * meanSize;
+      agg.set(table, cur);
+    }
+    return Array.from(agg.entries()).map(([table, v]) => ({
+      keyspace,
+      table,
+      rangeCount: v.rangeCount,
+      partitionsCount: Math.round(v.partitionsCount),
+      meanPartitionSize: v.partitionsCount > 0 ? Math.round(v.totalBytes / v.partitionsCount) : 0,
+      estimatedBytes: Math.round(v.totalBytes)
+    })).sort((a, b) => b.estimatedBytes - a.estimatedBytes);
   }
   static async testConnection(input) {
     const start = Date.now();
@@ -638,478 +1305,6 @@ ${colLines.join(",\n")}
 }
 __publicField(CassandraManager, "sessions", /* @__PURE__ */ new Map());
 __publicField(CassandraManager, "inflightConnects", /* @__PURE__ */ new Map());
-const ConnectionSchema = new typeorm.EntitySchema({
-  name: "Connection",
-  tableName: "connections",
-  columns: {
-    id: {
-      type: String,
-      primary: true
-    },
-    name: {
-      type: String,
-      length: 255,
-      nullable: false
-    },
-    datacenter: {
-      type: String,
-      length: 255,
-      default: "datacenter1"
-    },
-    username: {
-      type: String,
-      length: 255,
-      nullable: true
-    },
-    password: {
-      type: String,
-      length: 512,
-      nullable: true
-    },
-    ssl: {
-      type: "boolean",
-      default: false
-    },
-    sslRejectUnauthorized: {
-      type: "boolean",
-      default: false
-    },
-    sslCaPath: {
-      type: "text",
-      nullable: true
-    },
-    sslCertPath: {
-      type: "text",
-      nullable: true
-    },
-    sslKeyPath: {
-      type: "text",
-      nullable: true
-    },
-    sslKeyPassphrase: {
-      type: String,
-      length: 512,
-      nullable: true
-    },
-    connectTimeout: {
-      type: "integer",
-      default: 8e3
-    },
-    colorTag: {
-      type: String,
-      length: 32,
-      nullable: true
-    },
-    isFavorite: {
-      type: "boolean",
-      default: false
-    },
-    lastConnectedAt: {
-      type: "bigint",
-      nullable: true
-    },
-    createdAt: {
-      type: "bigint",
-      nullable: false
-    },
-    updatedAt: {
-      type: "bigint",
-      nullable: false
-    }
-  },
-  relations: {
-    nodes: {
-      type: "one-to-many",
-      target: "ConnectionNode",
-      inverseSide: "connection",
-      cascade: ["insert", "update", "remove"]
-    }
-  },
-  indices: [
-    { name: "idx_connections_updated_at", columns: ["updatedAt"] },
-    { name: "idx_connections_favorite", columns: ["isFavorite"] }
-  ]
-});
-const ConnectionNodeSchema = new typeorm.EntitySchema({
-  name: "ConnectionNode",
-  tableName: "connection_nodes",
-  columns: {
-    id: {
-      type: String,
-      primary: true
-    },
-    connectionId: {
-      type: String,
-      length: 64,
-      nullable: false
-    },
-    host: {
-      type: String,
-      length: 255,
-      nullable: false
-    },
-    port: {
-      type: "integer",
-      nullable: false
-    },
-    sortOrder: {
-      type: "integer",
-      default: 0
-    }
-  },
-  relations: {
-    connection: {
-      type: "many-to-one",
-      target: "Connection",
-      inverseSide: "nodes",
-      joinColumn: { name: "connectionId", referencedColumnName: "id" },
-      onDelete: "CASCADE"
-    }
-  },
-  indices: [
-    { name: "idx_connection_nodes_conn_id", columns: ["connectionId"] }
-  ]
-});
-const AppSettingSchema = new typeorm.EntitySchema({
-  name: "AppSetting",
-  tableName: "app_settings",
-  columns: {
-    key: {
-      type: String,
-      primary: true,
-      length: 128
-    },
-    value: {
-      type: "text",
-      nullable: false
-    },
-    updatedAt: {
-      type: "bigint",
-      nullable: false
-    }
-  }
-});
-const QueryHistorySchema = new typeorm.EntitySchema({
-  name: "QueryHistory",
-  tableName: "query_history",
-  columns: {
-    id: {
-      type: String,
-      primary: true
-    },
-    connectionId: {
-      type: String,
-      length: 64,
-      nullable: false
-    },
-    connectionName: {
-      type: String,
-      length: 255,
-      nullable: false
-    },
-    cql: {
-      type: "text",
-      nullable: false
-    },
-    durationMs: {
-      type: "integer",
-      default: 0
-    },
-    rowCount: {
-      type: "integer",
-      default: 0
-    },
-    status: {
-      type: String,
-      length: 16,
-      default: "success"
-    },
-    errorMessage: {
-      type: "text",
-      nullable: true
-    },
-    executedAt: {
-      type: "bigint",
-      nullable: false
-    }
-  },
-  indices: [
-    { name: "idx_history_executed_at", columns: ["executedAt"] },
-    { name: "idx_history_connection_id", columns: ["connectionId"] }
-  ]
-});
-const ALL_ENTITY_SCHEMAS = [
-  ConnectionSchema,
-  ConnectionNodeSchema,
-  AppSettingSchema,
-  QueryHistorySchema
-];
-const DEFAULT_MAX_HISTORY_PER_CONNECTION = 2e3;
-function sanitizeMaxHistory(value) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return DEFAULT_MAX_HISTORY_PER_CONNECTION;
-  return Math.min(2e4, Math.max(50, Math.round(num)));
-}
-const DEFAULT_SETTINGS = {
-  themeMode: "light",
-  locale: "zh-CN",
-  brandPresetId: "teal",
-  defaultPageSize: 50,
-  editorFontSize: 14,
-  maxHistoryPerConnection: DEFAULT_MAX_HISTORY_PER_CONNECTION
-};
-function resolveDatabasePath() {
-  var _a;
-  const dir = ((_a = electron.app) == null ? void 0 : _a.isReady()) ? path.join(electron.app.getPath("userData"), "storage") : path.join(os.homedir(), ".labrador-cassandra");
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  return path.join(dir, "labrador.sqlite");
-}
-function toConnectionConfig(record, nodeRecords = []) {
-  const ordered = [...nodeRecords].sort((a, b) => a.sortOrder - b.sortOrder);
-  return {
-    id: record.id,
-    name: record.name,
-    nodes: ordered.map((n) => ({
-      host: n.host,
-      port: Number(n.port)
-    })),
-    datacenter: record.datacenter,
-    username: record.username || void 0,
-    password: record.password || void 0,
-    ssl: Boolean(record.ssl),
-    sslRejectUnauthorized: Boolean(record.sslRejectUnauthorized),
-    sslCaPath: record.sslCaPath || void 0,
-    sslCertPath: record.sslCertPath || void 0,
-    sslKeyPath: record.sslKeyPath || void 0,
-    sslKeyPassphrase: record.sslKeyPassphrase || void 0,
-    connectTimeout: Number(record.connectTimeout) || 8e3,
-    colorTag: record.colorTag || void 0,
-    isFavorite: Boolean(record.isFavorite),
-    lastConnectedAt: record.lastConnectedAt ? Number(record.lastConnectedAt) : null,
-    createdAt: Number(record.createdAt),
-    updatedAt: Number(record.updatedAt)
-  };
-}
-function toHistoryItem(record) {
-  return {
-    id: record.id,
-    connectionId: record.connectionId,
-    connectionName: record.connectionName,
-    cql: record.cql,
-    durationMs: Number(record.durationMs) || 0,
-    rowCount: Number(record.rowCount) || 0,
-    status: record.status,
-    errorMessage: record.errorMessage || void 0,
-    executedAt: Number(record.executedAt)
-  };
-}
-class DatabaseService {
-  static async init() {
-    var _a;
-    if ((_a = this.dataSource) == null ? void 0 : _a.isInitialized) {
-      return this.dataSource;
-    }
-    if (this.initPromise) {
-      return this.initPromise;
-    }
-    this.initPromise = (async () => {
-      const dbPath = resolveDatabasePath();
-      const ds = new typeorm.DataSource({
-        type: "better-sqlite3",
-        database: dbPath,
-        entities: ALL_ENTITY_SCHEMAS,
-        synchronize: true,
-        logging: false
-      });
-      await ds.initialize();
-      await ds.query("PRAGMA journal_mode = WAL;");
-      await ds.query("PRAGMA synchronous = NORMAL;");
-      await ds.query("PRAGMA foreign_keys = ON;");
-      this.dataSource = ds;
-      return ds;
-    })();
-    try {
-      return await this.initPromise;
-    } finally {
-      this.initPromise = null;
-    }
-  }
-  static async destroy() {
-    var _a;
-    if ((_a = this.dataSource) == null ? void 0 : _a.isInitialized) {
-      await this.dataSource.destroy();
-      this.dataSource = null;
-    }
-  }
-  static async connRepo() {
-    const ds = await this.init();
-    return ds.getRepository(ConnectionSchema);
-  }
-  static async settingRepo() {
-    const ds = await this.init();
-    return ds.getRepository(AppSettingSchema);
-  }
-  static async historyRepo() {
-    const ds = await this.init();
-    return ds.getRepository(QueryHistorySchema);
-  }
-  // --- Connections CRUD ---
-  static async listConnections() {
-    const repo = await this.connRepo();
-    const rows = await repo.find({
-      relations: ["nodes"],
-      order: { isFavorite: "DESC", lastConnectedAt: "DESC", updatedAt: "DESC" }
-    });
-    return rows.map((row) => toConnectionConfig(row, row.nodes || []));
-  }
-  static async getConnection(id) {
-    const repo = await this.connRepo();
-    const row = await repo.findOne({
-      where: { id },
-      relations: ["nodes"]
-    });
-    return row ? toConnectionConfig(row, row.nodes || []) : null;
-  }
-  static async saveConnection(input, id) {
-    const ds = await this.init();
-    const now = Date.now();
-    const sanitizedNodes = (input.nodes || []).map((n) => ({
-      host: n.host.trim(),
-      port: Math.min(65535, Math.max(1, Number(n.port)))
-    })).filter((n) => n.host.length > 0 && Number.isFinite(n.port));
-    if (sanitizedNodes.length === 0) {
-      throw new Error("At least one valid cluster node (host and port) is required");
-    }
-    return ds.transaction(async (manager) => {
-      var _a, _b, _c, _d;
-      const connRepo = manager.getRepository(ConnectionSchema);
-      const nodeRepo = manager.getRepository(ConnectionNodeSchema);
-      const existing = id ? await connRepo.findOneBy({ id }) : null;
-      const connId = (existing == null ? void 0 : existing.id) || id || crypto.randomUUID();
-      const record = {
-        id: connId,
-        name: input.name.trim(),
-        datacenter: input.datacenter.trim() || "datacenter1",
-        username: ((_a = input.username) == null ? void 0 : _a.trim()) || null,
-        password: input.password ?? null,
-        ssl: Boolean(input.ssl),
-        sslRejectUnauthorized: Boolean(input.sslRejectUnauthorized),
-        sslCaPath: ((_b = input.sslCaPath) == null ? void 0 : _b.trim()) || null,
-        sslCertPath: ((_c = input.sslCertPath) == null ? void 0 : _c.trim()) || null,
-        sslKeyPath: ((_d = input.sslKeyPath) == null ? void 0 : _d.trim()) || null,
-        sslKeyPassphrase: input.sslKeyPassphrase || null,
-        connectTimeout: Number(input.connectTimeout) || 8e3,
-        colorTag: input.colorTag || null,
-        isFavorite: Boolean(input.isFavorite ?? (existing == null ? void 0 : existing.isFavorite) ?? false),
-        lastConnectedAt: (existing == null ? void 0 : existing.lastConnectedAt) ?? null,
-        createdAt: (existing == null ? void 0 : existing.createdAt) ?? now,
-        updatedAt: now
-      };
-      const saved = await connRepo.save(record);
-      await nodeRepo.delete({ connectionId: connId });
-      const nodeRecords = sanitizedNodes.map((n, idx) => ({
-        id: crypto.randomUUID(),
-        connectionId: connId,
-        host: n.host,
-        port: n.port,
-        sortOrder: idx
-      }));
-      await nodeRepo.insert(nodeRecords);
-      return toConnectionConfig(saved, nodeRecords);
-    });
-  }
-  static async markConnectionActive(id) {
-    const repo = await this.connRepo();
-    await repo.update({ id }, { lastConnectedAt: Date.now() });
-  }
-  static async deleteConnection(id) {
-    const repo = await this.connRepo();
-    const res = await repo.delete({ id });
-    return (res.affected ?? 0) > 0;
-  }
-  // --- App Settings (Key-Value JSON rows) ---
-  static async getSettings() {
-    const repo = await this.settingRepo();
-    const rows = await repo.find();
-    const result = { ...DEFAULT_SETTINGS };
-    for (const row of rows) {
-      try {
-        result[row.key] = JSON.parse(row.value);
-      } catch {
-      }
-    }
-    return result;
-  }
-  static async saveSettings(patch) {
-    const ds = await this.init();
-    const now = Date.now();
-    await ds.transaction(async (manager) => {
-      const repo = manager.getRepository(AppSettingSchema);
-      const entries = Object.entries(patch).filter(([, v]) => v !== void 0);
-      for (const [key, value] of entries) {
-        await repo.save({
-          key,
-          value: JSON.stringify(value),
-          updatedAt: now
-        });
-      }
-    });
-    return this.getSettings();
-  }
-  // --- Query History (auto-pruned per connection inside transaction) ---
-  static async listHistory(limitPerConnection) {
-    const repo = await this.historyRepo();
-    const settings = await this.getSettings();
-    const maxPerConn = sanitizeMaxHistory(
-      limitPerConnection ?? settings.maxHistoryPerConnection
-    );
-    const rows = await repo.find({
-      order: { executedAt: "DESC" }
-    });
-    const perConnCount = /* @__PURE__ */ new Map();
-    const kept = [];
-    for (const row of rows) {
-      const count = perConnCount.get(row.connectionId) ?? 0;
-      if (count >= maxPerConn) continue;
-      perConnCount.set(row.connectionId, count + 1);
-      kept.push(row);
-    }
-    return kept.map(toHistoryItem);
-  }
-  static async addHistory(item) {
-    const ds = await this.init();
-    const settings = await this.getSettings();
-    const maxPerConn = sanitizeMaxHistory(settings.maxHistoryPerConnection);
-    await ds.transaction(async (manager) => {
-      const repo = manager.getRepository(QueryHistorySchema);
-      await repo.insert({
-        id: crypto.randomUUID(),
-        connectionId: item.connectionId,
-        connectionName: item.connectionName,
-        cql: item.cql,
-        durationMs: Math.max(0, Math.round(item.durationMs)),
-        rowCount: Math.max(0, Math.round(item.rowCount)),
-        status: item.status,
-        errorMessage: item.errorMessage ?? null,
-        executedAt: item.executedAt || Date.now()
-      });
-      const stale = await repo.createQueryBuilder("h").select("h.id").where("h.connectionId = :connectionId", { connectionId: item.connectionId }).orderBy("h.executedAt", "DESC").skip(maxPerConn).take(5e3).getMany();
-      if (stale.length > 0) {
-        await repo.delete(stale.map((r) => r.id));
-      }
-    });
-    return this.listHistory(maxPerConn);
-  }
-  static async clearHistory() {
-    const repo = await this.historyRepo();
-    await repo.clear();
-    return true;
-  }
-}
-__publicField(DatabaseService, "dataSource", null);
-__publicField(DatabaseService, "initPromise", null);
 function registerIpcHandlers(getMainWindow) {
   electron.ipcMain.handle("connections:list", () => DatabaseService.listConnections());
   electron.ipcMain.handle(
@@ -1138,6 +1333,14 @@ function registerIpcHandlers(getMainWindow) {
     (_e, id) => CassandraManager.disconnect(id)
   );
   electron.ipcMain.handle("cassandra:ping", (_e, id) => CassandraManager.ping(id));
+  electron.ipcMain.handle(
+    "cassandra:refresh-overview",
+    (_e, id) => CassandraManager.refreshOverview(id)
+  );
+  electron.ipcMain.handle(
+    "cassandra:size-estimates",
+    (_e, id, keyspace) => CassandraManager.getSizeEstimates(id, keyspace)
+  );
   electron.ipcMain.handle(
     "cassandra:schema",
     (_e, id, forceRefresh = false) => CassandraManager.getSchemaTree(id, forceRefresh)

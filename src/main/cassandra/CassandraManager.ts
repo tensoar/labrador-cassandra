@@ -1,9 +1,14 @@
 import fs from 'fs';
+import { DatabaseService } from '../storage/DatabaseService';
 import type { ConnectionOptions as TlsConnectionOptions } from 'tls';
 import { Client, auth, types as cassandraTypes } from 'cassandra-driver';
 import dayjs from 'dayjs';
 import type {
+  ClusterHostInfo,
   ClusterOverview,
+  ClusterSchemaSummary,
+  ReplicationRiskItem,
+  TableSizeEstimate,
   ColumnInfo,
   ConnectionConfig,
   ConnectionInput,
@@ -299,32 +304,286 @@ export class CassandraManager {
     latencyMs: number
   ): Promise<ClusterOverview> {
     let clusterName = config.name;
+    let cqlVersion: string | undefined;
+    let nativeProtocolVersion: string | undefined;
+    let partitioner: string | undefined;
+    let localSchemaVersion: string | undefined;
+    let localHostId: string | undefined;
+    let localTokenCount = 0;
+
     try {
-      const localRes = await client.execute('SELECT cluster_name FROM system.local');
-      const name = localRes.first()?.get('cluster_name');
-      if (name) clusterName = String(name);
+      const localRes = await client.execute(
+        'SELECT cluster_name, cql_version, native_protocol_version, partitioner, schema_version, host_id, tokens FROM system.local'
+      );
+      const row = localRes.first();
+      if (row) {
+        if (row.get('cluster_name')) clusterName = String(row.get('cluster_name'));
+        if (row.get('cql_version')) cqlVersion = String(row.get('cql_version'));
+        if (row.get('native_protocol_version') !== null && row.get('native_protocol_version') !== undefined) {
+          nativeProtocolVersion = `v${String(row.get('native_protocol_version'))}`;
+        }
+        if (row.get('partitioner')) {
+          const rawPart = String(row.get('partitioner'));
+          partitioner = rawPart.split('.').pop() || rawPart;
+        }
+        if (row.get('schema_version')) {
+          localSchemaVersion = String(row.get('schema_version'));
+        }
+        if (row.get('host_id')) {
+          localHostId = String(row.get('host_id'));
+        }
+        const tokens = row.get('tokens');
+        if (Array.isArray(tokens)) {
+          localTokenCount = tokens.length;
+        } else if (tokens && typeof tokens.size === 'number') {
+          localTokenCount = tokens.size;
+        }
+      }
     } catch {
-      // Fallback to display name if system.local is restricted
+      // Fallback gracefully if system.local columns differ on legacy versions
     }
 
-    const hosts = client.hosts.values().map((host) => ({
-      address: host.address,
-      datacenter: host.datacenter || config.datacenter,
-      rack: host.rack || '-',
-      cassandraVersion: host.cassandraVersion || '-',
-      isUp: host.isUp(),
-    }));
+    // Read peer metadata (prefer peers_v2 on Cassandra 4.x+, fallback to peers on 3.x)
+    const peerByHostId = new Map<
+      string,
+      { schemaVersion?: string; tokenCount?: number }
+    >();
+    const peerByAddr = new Map<
+      string,
+      { hostId?: string; schemaVersion?: string; tokenCount?: number }
+    >();
+    const readPeers = async (query: string) => {
+      const res = await client.execute(query);
+      for (const r of res.rows) {
+        const hostId = r.get('host_id') ? String(r.get('host_id')) : undefined;
+        const schemaVer = r.get('schema_version')
+          ? String(r.get('schema_version'))
+          : undefined;
+        const tokens = r.get('tokens');
+        const tokenCount = Array.isArray(tokens)
+          ? tokens.length
+          : tokens && typeof tokens.size === 'number'
+          ? tokens.size
+          : undefined;
+        if (hostId) {
+          peerByHostId.set(hostId, { schemaVersion: schemaVer, tokenCount });
+        }
+        const peerAddr = r.get('peer') ? String(r.get('peer')) : undefined;
+        if (peerAddr) {
+          peerByAddr.set(peerAddr, { hostId, schemaVersion: schemaVer, tokenCount });
+        }
+      }
+    };
+    try {
+      await readPeers(
+        'SELECT peer, host_id, schema_version, tokens FROM system.peers_v2'
+      );
+    } catch {
+      try {
+        await readPeers(
+          'SELECT peer, host_id, schema_version, tokens FROM system.peers'
+        );
+      } catch {
+        // Ignore if peers table is restricted
+      }
+    }
+
+    const connectedHost = client.getState().getConnectedHosts()[0];
+    const coordinatorAddress = connectedHost?.address;
+
+    let schemaConsistent = true;
+    const hosts: ClusterHostInfo[] = client.hosts.values().map((host) => {
+      const ipOnly = host.address.split(':')[0];
+      const hostId = (host as unknown as { hostId?: string }).hostId
+        ? String((host as unknown as { hostId?: string }).hostId)
+        : undefined;
+
+      const isLocalMatch =
+        (localHostId && hostId === localHostId) ||
+        (coordinatorAddress && host.address === coordinatorAddress);
+
+      const peerInfo =
+        (hostId ? peerByHostId.get(hostId) : undefined) ||
+        peerByAddr.get(ipOnly) ||
+        peerByAddr.get(host.address);
+
+      const schemaVersion = isLocalMatch
+        ? localSchemaVersion
+        : peerInfo?.schemaVersion;
+      const tokenCount = isLocalMatch ? localTokenCount : peerInfo?.tokenCount;
+      const schemaMismatch = Boolean(
+        localSchemaVersion &&
+          schemaVersion &&
+          schemaVersion !== localSchemaVersion
+      );
+      if (schemaMismatch) schemaConsistent = false;
+
+      return {
+        address: host.address,
+        datacenter: host.datacenter || config.datacenter,
+        rack: host.rack || '-',
+        cassandraVersion: host.cassandraVersion || '-',
+        isUp: host.isUp(),
+        hostId: hostId || peerInfo?.hostId,
+        schemaVersion,
+        tokenCount,
+        schemaMismatch,
+      };
+    });
+
+    // Schema object counts & replication risk check (metadata only, O(schema size))
+    const ksNames = Object.keys(client.metadata.keyspaces || {});
+    let userKeyspaceCount = 0;
+    let systemKeyspaceCount = 0;
+    const replicationRisks: ReplicationRiskItem[] = [];
+
+    for (const ksName of ksNames) {
+      if (SYSTEM_KEYSPACES.has(ksName)) {
+        systemKeyspaceCount += 1;
+        continue;
+      }
+      userKeyspaceCount += 1;
+      const ksMeta = client.metadata.keyspaces[ksName];
+      const stratRaw = String(ksMeta?.strategy || '');
+      const stratShort = stratRaw.split('.').pop() || stratRaw || 'Unknown';
+      const opts = (ksMeta?.strategyOptions || {}) as Record<string, unknown>;
+
+      if (stratShort === 'SimpleStrategy') {
+        const rf = String(opts.replication_factor ?? '?');
+        replicationRisks.push({
+          keyspace: ksName,
+          strategy: stratShort,
+          detail: `RF=${rf}`,
+          level: rf === '1' ? 'warning' : 'info',
+        });
+      } else if (stratShort === 'NetworkTopologyStrategy') {
+        const lowRfDcs = Object.entries(opts)
+          .filter(([k, v]) => k !== 'class' && String(v) === '1')
+          .map(([k]) => `${k}=1`);
+        if (lowRfDcs.length > 0) {
+          replicationRisks.push({
+            keyspace: ksName,
+            strategy: stratShort,
+            detail: lowRfDcs.join(', '),
+            level: 'warning',
+          });
+        }
+      }
+    }
+
+    const safeCount = async (query: string): Promise<number> => {
+      try {
+        const r = await client.execute(query);
+        return r.rowLength || 0;
+      } catch {
+        return 0;
+      }
+    };
+
+    const [tableCount, viewCount, indexCount, typeCount] = await Promise.all([
+      safeCount('SELECT table_name FROM system_schema.tables'),
+      safeCount('SELECT view_name FROM system_schema.views'),
+      safeCount('SELECT index_name FROM system_schema.indexes'),
+      safeCount('SELECT type_name FROM system_schema.types'),
+    ]);
+
+    const schemaSummary: ClusterSchemaSummary = {
+      userKeyspaceCount,
+      systemKeyspaceCount,
+      tableCount,
+      viewCount,
+      indexCount,
+      typeCount,
+      replicationRisks,
+    };
 
     return {
       connectionId: config.id,
       clusterName,
       datacenter: config.datacenter,
-      keyspaceCount: Object.keys(client.metadata.keyspaces || {}).length,
+      keyspaceCount: ksNames.length,
       hostCount: hosts.length,
       hosts,
       connectedAt: Date.now(),
       latencyMs,
+      cqlVersion,
+      nativeProtocolVersion,
+      partitioner,
+      schemaVersion: localSchemaVersion,
+      schemaConsistent,
+      coordinatorAddress,
+      sslEnabled: Boolean(config.ssl),
+      sslMtls: Boolean(config.ssl && config.sslCertPath && config.sslKeyPath),
+      schemaSummary,
     };
+  }
+
+  static async refreshOverview(connectionId: string): Promise<ClusterOverview> {
+    const session = this.requireSession(connectionId);
+    const config = (await DatabaseService.getConnection(connectionId)) ?? {
+      id: connectionId,
+      name: session.overview.clusterName,
+      nodes: [],
+      datacenter: session.overview.datacenter,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const pingRes = await this.ping(connectionId);
+    const overview = await this.buildOverview(
+      session.client,
+      config,
+      pingRes.latencyMs ?? session.overview.latencyMs
+    );
+    session.overview = overview;
+    return overview;
+  }
+
+  static async getSizeEstimates(
+    connectionId: string,
+    keyspace: string
+  ): Promise<TableSizeEstimate[]> {
+    const session = this.requireSession(connectionId);
+    const res = await session.client.execute(
+      'SELECT keyspace_name, table_name, partitions_count, mean_partition_size FROM system.size_estimates WHERE keyspace_name = ?',
+      [keyspace],
+      { prepare: true }
+    );
+
+    const agg = new Map<
+      string,
+      {
+        rangeCount: number;
+        partitionsCount: number;
+        totalBytes: number;
+      }
+    >();
+
+    for (const row of res.rows) {
+      const table = String(row.get('table_name'));
+      const partCount = Number(row.get('partitions_count') ?? 0) || 0;
+      const meanSize = Number(row.get('mean_partition_size') ?? 0) || 0;
+      const cur = agg.get(table) ?? {
+        rangeCount: 0,
+        partitionsCount: 0,
+        totalBytes: 0,
+      };
+      cur.rangeCount += 1;
+      cur.partitionsCount += partCount;
+      cur.totalBytes += partCount * meanSize;
+      agg.set(table, cur);
+    }
+
+    return Array.from(agg.entries())
+      .map(([table, v]) => ({
+        keyspace,
+        table,
+        rangeCount: v.rangeCount,
+        partitionsCount: Math.round(v.partitionsCount),
+        meanPartitionSize:
+          v.partitionsCount > 0 ? Math.round(v.totalBytes / v.partitionsCount) : 0,
+        estimatedBytes: Math.round(v.totalBytes),
+      }))
+      .sort((a, b) => b.estimatedBytes - a.estimatedBytes);
   }
 
   static async testConnection(input: ConnectionInput): Promise<ConnectionTestResult> {

@@ -288,6 +288,8 @@ export const zh = {
     defaultPageSize: '默认每页行数',
     maxHistoryPerConnection: '每个连接保留历史条数',
     maxHistoryPerConnectionHint: '默认每个连接保留 2000 条查询历史，超出后自动清理该连接最早的记录。',
+    loadSizeEstimatesOnConnect: '连接时自动加载表规模估算',
+    loadSizeEstimatesOnConnectHint: '默认开启，在集群概览中自动查询 system.size_estimates；海量表/大集群下可关闭以减少开销。',
     saved: '设置已保存',
   },
   schemaMgr: {

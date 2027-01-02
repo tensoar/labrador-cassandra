@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   ChevronRight,
   Columns3,
   Copy,
   Database,
+  Eraser,
+  FileCode2,
   KeyRound,
   Pencil,
   Play,
@@ -21,6 +24,12 @@ import { formatConnectionNodes } from '../../shared/types';
 import { Logo } from './Logo';
 import type { ConnectionConfig } from '../../shared/types';
 import { ConfirmModal } from './modals/ConfirmModal';
+import {
+  SchemaModals,
+  type DdlModalState,
+  type EditTableTarget,
+  type SchemaConfirmAction,
+} from './modals/SchemaModals';
 import { getCqlTypeBadgeClass } from '../utils/cqlDdlUtils';
 
 export function Sidebar() {
@@ -51,6 +60,28 @@ export function Sidebar() {
   const [expandedKs, setExpandedKs] = useState<Record<string, boolean>>({});
   const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
   const [deleteTarget, setDeleteTarget] = useState<ConnectionConfig | null>(null);
+
+  // Integrated Schema Management Modals
+  const [ddlModal, setDdlModal] = useState<DdlModalState | null>(null);
+  const [createKsOpen, setCreateKsOpen] = useState(false);
+  const [createTblKeyspace, setCreateTblKeyspace] = useState<string | null>(null);
+  const [editTblTarget, setEditTblTarget] = useState<EditTableTarget | null>(null);
+  const [schemaConfirm, setSchemaConfirm] = useState<SchemaConfirmAction | null>(null);
+  const [tooltip, setTooltip] = useState<{
+    text: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const showTip = (text: string) => (e: React.MouseEvent<HTMLElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setTooltip({
+      text,
+      x: rect.left + rect.width / 2,
+      y: rect.top - 6,
+    });
+  };
+  const hideTip = () => setTooltip(null);
 
   const filteredConnections = useMemo(() => {
     const q = connSearch.trim().toLowerCase();
@@ -94,10 +125,47 @@ export function Sidebar() {
 
   const handleQuickQuery = async (ksName: string, tableName: string) => {
     if (!selectedConnectionId) return;
-    const cql = `SELECT * FROM ${ksName}.${tableName} LIMIT 100;`;
+    const cql = `SELECT * FROM "${ksName}"."${tableName}" LIMIT 100;`;
     setCqlDraft(selectedConnectionId, cql);
     setActiveTab('console');
     await executeQuery(selectedConnectionId, cql);
+  };
+
+  const handleOpenKeyspaceDdl = async (ksName: string) => {
+    if (!selectedConnectionId || !window.labrador) return;
+    try {
+      const details = await window.labrador.listKeyspaceDetails(selectedConnectionId);
+      const found = details.find((d) => d.name === ksName);
+      if (!found) {
+        toast('error', `Keyspace "${ksName}" not found`);
+        return;
+      }
+      setDdlModal({
+        title: t('schemaMgr.keyspaceDdlTitle'),
+        subtitle: ksName,
+        cql: found.ddl,
+      });
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleOpenTableDdl = async (ksName: string, tableName: string) => {
+    if (!selectedConnectionId || !window.labrador) return;
+    try {
+      const detail = await window.labrador.getTableDetail(
+        selectedConnectionId,
+        ksName,
+        tableName
+      );
+      setDdlModal({
+        title: t('schemaMgr.tableDdlTitle'),
+        subtitle: `${ksName}.${tableName}`,
+        cql: detail.ddl,
+      });
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleCopyText = async (text: string) => {
@@ -146,7 +214,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={openNewConnectionModal}
-          title={t('nav.newConnection')}
+          onMouseEnter={showTip(t('nav.newConnection'))} onMouseLeave={hideTip} aria-label={t('nav.newConnection')}
           className="btn-brand flex h-7 w-7 items-center justify-center rounded-lg shadow-soft"
         >
           <Plus className="h-4 w-4" />
@@ -239,7 +307,7 @@ export function Sidebar() {
                         e.stopPropagation();
                         openEditConnectionModal(conn);
                       }}
-                      title={t('common.edit')}
+                      onMouseEnter={showTip(t('common.edit'))} onMouseLeave={hideTip} aria-label={t('common.edit')}
                       className="rounded-md p-1 text-ink-muted hover:bg-surface hover:text-ink"
                     >
                       <Pencil className="h-3 w-3" />
@@ -250,7 +318,7 @@ export function Sidebar() {
                         e.stopPropagation();
                         setDeleteTarget(conn);
                       }}
-                      title={t('common.delete')}
+                      onMouseEnter={showTip(t('common.delete'))} onMouseLeave={hideTip} aria-label={t('common.delete')}
                       className="rounded-md p-1 text-ink-muted hover:bg-rose-500/10 hover:text-rose-500"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -270,17 +338,27 @@ export function Sidebar() {
             <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
               {t('nav.schema')}
             </span>
-            <button
-              type="button"
-              disabled={isSchemaLoading}
-              onClick={() => refreshSchema(selectedConnectionId, true)}
-              title={t('common.refresh')}
-              className="rounded-md p-1 text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isSchemaLoading ? 'animate-spin text-brand' : ''}`}
-              />
-            </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => setCreateKsOpen(true)}
+                onMouseEnter={showTip(t('schemaMgr.newKeyspace'))} onMouseLeave={hideTip} aria-label={t('schemaMgr.newKeyspace')}
+                className="rounded-md p-1 text-brand transition-colors hover:bg-brand-soft"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={isSchemaLoading}
+                onClick={() => refreshSchema(selectedConnectionId, true)}
+                onMouseEnter={showTip(t('common.refresh'))} onMouseLeave={hideTip} aria-label={t('common.refresh')}
+                className="rounded-md p-1 text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isSchemaLoading ? 'animate-spin text-brand' : ''}`}
+                />
+              </button>
+            </div>
           </div>
 
           <div className="space-y-1.5 px-3 pb-2">
@@ -316,27 +394,68 @@ export function Sidebar() {
                   const ksOpen = Boolean(expandedKs[ks.name] || schemaSearch.trim());
                   return (
                     <div key={ks.name}>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedKs((prev) => ({
-                            ...prev,
-                            [ks.name]: !prev[ks.name],
-                          }))
-                        }
-                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-hover"
-                      >
-                        {ksOpen ? (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                        )}
-                        <Database className="h-3.5 w-3.5 shrink-0 text-brand" />
-                        <span className="truncate flex-1">{ks.name}</span>
-                        <span className="text-[10px] text-ink-muted">
-                          {ks.tables.length}
-                        </span>
-                      </button>
+                      <div className="group flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-surface-hover">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedKs((prev) => ({
+                              ...prev,
+                              [ks.name]: !prev[ks.name],
+                            }))
+                          }
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          {ksOpen ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                          )}
+                          <Database className="h-3.5 w-3.5 shrink-0 text-brand" />
+                          <span className="truncate flex-1">{ks.name}</span>
+                          <span className="text-[10px] text-ink-muted group-hover:hidden">
+                            {ks.tables.length}
+                          </span>
+                        </button>
+                        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+                          {!ks.isSystem && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCreateTblKeyspace(ks.name);
+                              }}
+                              onMouseEnter={showTip(t('schemaMgr.newTable'))} onMouseLeave={hideTip} aria-label={t('schemaMgr.newTable')}
+                              className="rounded p-0.5 text-brand hover:bg-brand-soft"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleOpenKeyspaceDdl(ks.name);
+                            }}
+                            onMouseEnter={showTip(t('schemaMgr.viewKeyspaceCql'))} onMouseLeave={hideTip} aria-label={t('schemaMgr.viewKeyspaceCql')}
+                            className="rounded p-0.5 text-ink-muted hover:bg-surface hover:text-brand"
+                          >
+                            <FileCode2 className="h-3 w-3" />
+                          </button>
+                          {!ks.isSystem && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSchemaConfirm({ type: 'drop-ks', keyspace: ks.name });
+                              }}
+                              onMouseEnter={showTip(t('common.delete'))} onMouseLeave={hideTip} aria-label={t('common.delete')}
+                              className="rounded p-0.5 text-ink-muted hover:bg-rose-500/10 hover:text-rose-500"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
 
                       {ksOpen && (
                         <div className="ml-3.5 space-y-0.5 border-l border-line pl-1.5">
@@ -364,23 +483,77 @@ export function Sidebar() {
                                     <Table2 className="h-3 w-3 shrink-0 text-sky-500" />
                                     <span className="truncate">{tbl.name}</span>
                                   </button>
-                                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                                  <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
                                     <button
                                       type="button"
                                       onClick={() => handleQuickQuery(ks.name, tbl.name)}
-                                      title={t('query.quickSelect')}
+                                      onMouseEnter={showTip(t('query.quickSelect'))} onMouseLeave={hideTip} aria-label={t('query.quickSelect')}
                                       className="rounded p-0.5 text-brand hover:bg-brand-soft"
                                     >
                                       <Play className="h-3 w-3" />
                                     </button>
                                     <button
                                       type="button"
+                                      onClick={() => void handleOpenTableDdl(ks.name, tbl.name)}
+                                      onMouseEnter={showTip(t('schemaMgr.viewCql'))} onMouseLeave={hideTip} aria-label={t('schemaMgr.viewCql')}
+                                      className="rounded p-0.5 text-indigo-500 hover:bg-indigo-500/10 dark:text-indigo-400"
+                                    >
+                                      <FileCode2 className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => handleCopyText(tblKey)}
-                                      title={t('common.copy')}
-                                      className="rounded p-0.5 text-ink-muted hover:text-ink"
+                                      onMouseEnter={showTip(t('common.copy'))} onMouseLeave={hideTip} aria-label={t('common.copy')}
+                                      className="rounded p-0.5 text-sky-500 hover:bg-sky-500/10 dark:text-sky-400"
                                     >
                                       <Copy className="h-3 w-3" />
                                     </button>
+                                    {!ks.isSystem && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditTblTarget({
+                                              keyspace: ks.name,
+                                              table: tbl.name,
+                                              columns: tbl.columns,
+                                            })
+                                          }
+                                          onMouseEnter={showTip(t('common.edit'))} onMouseLeave={hideTip} aria-label={t('common.edit')}
+                                          className="rounded p-0.5 text-amber-500 hover:bg-amber-500/10 dark:text-amber-400"
+                                        >
+                                          <Pencil className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setSchemaConfirm({
+                                              type: 'truncate-tbl',
+                                              keyspace: ks.name,
+                                              table: tbl.name,
+                                            })
+                                          }
+                                          onMouseEnter={showTip(t('schemaMgr.truncate'))} onMouseLeave={hideTip} aria-label={t('schemaMgr.truncate')}
+                                          className="rounded p-0.5 text-rose-500 hover:bg-rose-500/10 dark:text-rose-400"
+                                        >
+                                          <Eraser className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setSchemaConfirm({
+                                              type: 'drop-tbl',
+                                              keyspace: ks.name,
+                                              table: tbl.name,
+                                            })
+                                          }
+                                          onMouseEnter={showTip(t('common.delete'))} onMouseLeave={hideTip} aria-label={t('common.delete')}
+                                          className="rounded p-0.5 text-rose-500 hover:bg-rose-500/10 dark:text-rose-400"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                        </button>
+                                      </>
+                                    )}
                                   </div>
                                 </div>
 
@@ -446,6 +619,33 @@ export function Sidebar() {
           }
         }}
       />
+
+      {selectedConnectionId && (
+        <SchemaModals
+          connId={selectedConnectionId}
+          ddlModal={ddlModal}
+          onCloseDdl={() => setDdlModal(null)}
+          createKsOpen={createKsOpen}
+          onCloseCreateKs={() => setCreateKsOpen(false)}
+          createTblKeyspace={createTblKeyspace}
+          onCloseCreateTbl={() => setCreateTblKeyspace(null)}
+          editTblTarget={editTblTarget}
+          onCloseEditTbl={() => setEditTblTarget(null)}
+          confirmAction={schemaConfirm}
+          onCloseConfirm={() => setSchemaConfirm(null)}
+          onSchemaChanged={() => refreshSchema(selectedConnectionId, true)}
+        />
+      )}
+      {tooltip &&
+        createPortal(
+          <div
+            className="pointer-events-none fixed z-[9999] -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-white shadow-lg dark:border-line dark:bg-surface-elevated dark:text-ink"
+            style={{ left: tooltip.x, top: Math.max(8, tooltip.y) }}
+          >
+            {tooltip.text}
+          </div>,
+          document.body
+        )}
     </aside>
   );
 }

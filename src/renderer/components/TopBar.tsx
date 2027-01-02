@@ -1,5 +1,4 @@
 import {
-  Database,
   Filter,
   Github,
   History,
@@ -47,7 +46,6 @@ export function TopBar() {
     { id: 'overview', label: t('nav.overview'), icon: LayoutDashboard },
     { id: 'console', label: t('nav.console'), icon: TerminalSquare },
     { id: 'filter', label: t('nav.visualQuery'), icon: Filter },
-    { id: 'schema', label: t('nav.schemaManager'), icon: Database },
   ];
 
   const handleToggleConnect = async () => {

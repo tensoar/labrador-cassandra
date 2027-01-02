@@ -17,6 +17,10 @@ const api: LabradorAPI = {
 
   testConnection: (input: ConnectionInput) => ipcRenderer.invoke('cassandra:test', input),
   connect: (id: string) => ipcRenderer.invoke('cassandra:connect', id),
+  refreshOverview: (id: string) =>
+    ipcRenderer.invoke('cassandra:refresh-overview', id),
+  getSizeEstimates: (id: string, keyspace: string) =>
+    ipcRenderer.invoke('cassandra:size-estimates', id, keyspace),
   disconnect: (id: string) => ipcRenderer.invoke('cassandra:disconnect', id),
   ping: (id: string) => ipcRenderer.invoke('cassandra:ping', id),
   getSchemaTree: (id: string, forceRefresh = false) =>

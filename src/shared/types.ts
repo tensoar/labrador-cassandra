@@ -19,6 +19,7 @@ export interface AppSettings {
   defaultPageSize: number;
   editorFontSize: number;
   maxHistoryPerConnection: number;
+  loadSizeEstimatesOnConnect: boolean;
   cqlTabsDir?: string;
 }
 
@@ -73,21 +74,62 @@ export interface ConnectionTestResult {
   error?: string;
 }
 
+export interface ClusterHostInfo {
+  address: string;
+  datacenter: string;
+  rack: string;
+  cassandraVersion: string;
+  isUp: boolean;
+  hostId?: string;
+  schemaVersion?: string;
+  tokenCount?: number;
+  schemaMismatch?: boolean;
+}
+
+export interface ReplicationRiskItem {
+  keyspace: string;
+  strategy: string;
+  detail: string;
+  level: 'warning' | 'info';
+}
+
+export interface ClusterSchemaSummary {
+  userKeyspaceCount: number;
+  systemKeyspaceCount: number;
+  tableCount: number;
+  viewCount: number;
+  indexCount: number;
+  typeCount: number;
+  replicationRisks: ReplicationRiskItem[];
+}
+
+export interface TableSizeEstimate {
+  keyspace: string;
+  table: string;
+  rangeCount: number;
+  partitionsCount: number;
+  meanPartitionSize: number;
+  estimatedBytes: number;
+}
+
 export interface ClusterOverview {
   connectionId: string;
   clusterName: string;
   datacenter: string;
   keyspaceCount: number;
   hostCount: number;
-  hosts: Array<{
-    address: string;
-    datacenter: string;
-    rack: string;
-    cassandraVersion: string;
-    isUp: boolean;
-  }>;
+  hosts: ClusterHostInfo[];
   connectedAt: number;
   latencyMs: number;
+  cqlVersion?: string;
+  nativeProtocolVersion?: string;
+  partitioner?: string;
+  schemaVersion?: string;
+  schemaConsistent?: boolean;
+  coordinatorAddress?: string;
+  sslEnabled?: boolean;
+  sslMtls?: boolean;
+  schemaSummary?: ClusterSchemaSummary;
 }
 
 export interface ColumnInfo {
@@ -185,6 +227,8 @@ export interface LabradorAPI {
   // Cassandra runtime (pooled session manager)
   testConnection: (input: ConnectionInput) => Promise<ConnectionTestResult>;
   connect: (id: string) => Promise<ClusterOverview>;
+  refreshOverview: (id: string) => Promise<ClusterOverview>;
+  getSizeEstimates: (id: string, keyspace: string) => Promise<TableSizeEstimate[]>;
   disconnect: (id: string) => Promise<boolean>;
   ping: (id: string) => Promise<{ ok: boolean; latencyMs?: number }>;
   getSchemaTree: (id: string, forceRefresh?: boolean) => Promise<KeyspaceInfo[]>;

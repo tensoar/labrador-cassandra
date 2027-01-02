@@ -37,6 +37,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultPageSize: 50,
   editorFontSize: 14,
   maxHistoryPerConnection: DEFAULT_MAX_HISTORY_PER_CONNECTION,
+  loadSizeEstimatesOnConnect: true,
 };
 
 function resolveDatabasePath(): string {

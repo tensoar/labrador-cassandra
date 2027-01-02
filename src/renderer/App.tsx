@@ -7,7 +7,6 @@ import { WelcomeView } from './components/WelcomeView';
 import { OverviewTab } from './components/OverviewTab';
 import { CommandTab } from './components/CommandTab';
 import { FilterTab } from './components/FilterTab';
-import { SchemaManagerTab } from './components/SchemaManagerTab';
 import { ConnectionModal } from './components/modals/ConnectionModal';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { HistoryModal } from './components/modals/HistoryModal';
@@ -43,8 +42,6 @@ export function App() {
               <OverviewTab />
             ) : activeTab === 'filter' ? (
               <FilterTab />
-            ) : activeTab === 'schema' ? (
-              <SchemaManagerTab />
             ) : (
               <CommandTab />
             )}

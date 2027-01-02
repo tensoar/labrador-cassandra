@@ -59,6 +59,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultPageSize: 50,
   editorFontSize: 14,
   maxHistoryPerConnection: 2000,
+  loadSizeEstimatesOnConnect: true,
 };
 
 interface AppState {
@@ -179,7 +180,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   schemaMap: {},
   schemaLoadingMap: {},
 
-  activeTab: 'console',
+  activeTab: 'overview',
   activeTabMap: {},
   cqlDraftMap: {},
   queryResultMap: {},
@@ -240,7 +241,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         : { ...s.activeTabMap };
       const savedTab = id ? nextActiveTabMap[id] : undefined;
       const nextTab: WorkspaceTab = id
-        ? savedTab ?? (s.connectedMap[id] ? 'console' : 'overview')
+        ? savedTab ?? 'overview'
         : 'overview';
       return {
         selectedConnectionId: id,
@@ -311,7 +312,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         s.selectedConnectionId === id ? nextList[0]?.id ?? null : s.selectedConnectionId;
       const nextTab: WorkspaceTab =
         s.selectedConnectionId === id
-          ? (nextSelectedId ? nextActiveTabMap[nextSelectedId] ?? (nextConnected[nextSelectedId] ? 'console' : 'overview') : 'overview')
+          ? (nextSelectedId ? nextActiveTabMap[nextSelectedId] ?? 'overview' : 'overview')
           : s.activeTab;
       return {
         connections: nextList,
@@ -339,8 +340,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const overview = await window.labrador.connect(id);
       set((s) => {
         const savedTab = s.activeTabMap[id];
-        const nextTabForCluster: WorkspaceTab =
-          savedTab && savedTab !== 'overview' ? savedTab : 'console';
+        const nextTabForCluster: WorkspaceTab = savedTab ?? 'overview';
         return {
           connectedMap: { ...s.connectedMap, [id]: overview },
           connectingMap: { ...s.connectingMap, [id]: false },

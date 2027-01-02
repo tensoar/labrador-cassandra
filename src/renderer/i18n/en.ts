@@ -294,6 +294,8 @@ export const en: TranslationDict = {
     defaultPageSize: 'Default Rows Per Page',
     maxHistoryPerConnection: 'History Limit Per Connection',
     maxHistoryPerConnectionHint: 'Defaults to 2000 entries per connection. Oldest entries for that connection are pruned automatically.',
+    loadSizeEstimatesOnConnect: 'Auto-load Table Size Estimates on Connect',
+    loadSizeEstimatesOnConnectHint: 'Enabled by default in Cluster Overview (queries system.size_estimates). Disable for huge clusters to reduce overhead.',
     saved: 'Settings saved',
   },
   schemaMgr: {
