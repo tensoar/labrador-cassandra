@@ -3,8 +3,11 @@
   "version": "1.0.0",
   "description": "Modern desktop client for Apache Cassandra with visual querying, analytics, and multi-axis curve visualization.",
   "main": "dist-electron/main.js",
-  "author": "https://github.com/tensoar",
   "homepage": "https://github.com/tensoar/labrador-cassandra-desktop",
+  "author": {
+    "name": "tensoar",
+    "email": "tensoar@outlook.com"
+  },
   "license": "MIT",
   "keywords": [
     "electron",
