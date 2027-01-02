@@ -19,6 +19,7 @@ node_modules
 .DS_Store
 
 release
+dist
 
 .idea
 npm-debug.log.*
